@@ -1,0 +1,2375 @@
+<script lang="ts">
+	import { onDestroy, onMount, tick } from 'svelte';
+	import * as THREE from 'three';
+
+	const HEX_R = 11.4;
+	const APOTHEM = HEX_R * Math.cos(Math.PI / 6);
+	const WALL_HEIGHT = 6.2;
+	const DOOR_WIDTH = 3.0;
+	const SHELVES_PER_WALL = 5;
+	const VOLUMES_PER_SHELF = 32;
+	const PAGES_PER_VOLUME = 410;
+	const ALPHABET = 'abcdefghijklmnopqrstuv, .';
+	const LETTERS = 'abcdefghijklmnopqrstuv';
+	const PASSAGE_SIDES = [0, 3];
+	const BOOK_SIDES = [1, 2, 4, 5];
+	const SPINE_COLORS = [
+		'#7a2420',
+		'#1f4a6b',
+		'#264f2c',
+		'#6a5320',
+		'#43306f',
+		'#5e3320',
+		'#2c2c38',
+		'#6b2f48'
+	];
+	const REMOTE_COLORS = ['#62c6bd', '#f08a7d', '#86a8e7', '#d9b95e', '#8fcf70', '#d28bd6'];
+
+	type Room = {
+		q: number;
+		r: number;
+	};
+
+	type BookData = {
+		type?: 'book';
+		q: number;
+		r: number;
+		wall: number;
+		shelf: number;
+		volume: number;
+		title: string;
+		baseMaterial?: THREE.Material | THREE.Material[];
+		spineMat?: THREE.MeshStandardMaterial;
+	};
+
+	type PortalData = {
+		type: 'portal';
+		side: number;
+		label: string;
+	};
+
+	type Hoverable = THREE.Mesh & {
+		userData: BookData | PortalData;
+	};
+
+	type TextMatch = {
+		start: number;
+		end: number;
+	};
+
+	type TextSegment = {
+		text: string;
+		hit: boolean;
+		active?: boolean;
+	};
+
+	type RemoteUser = {
+		id: string;
+		name: string;
+		room: string | null;
+		position: {
+			x: number;
+			y: number;
+			z: number;
+		};
+		rotation: {
+			yaw: number;
+			pitch: number;
+		};
+	};
+
+	type RemoteAvatar = {
+		group: THREE.Group;
+		target: THREE.Vector3;
+		yaw: number;
+	};
+
+	type ChatMessage = {
+		id: string;
+		userId: string;
+		name: string;
+		text: string;
+		time: number;
+	};
+
+	type ServerMessage =
+		| {
+				type: 'welcome';
+				id: string;
+				room: string;
+				users: RemoteUser[];
+				messages: ChatMessage[];
+		  }
+		| { type: 'user_joined'; user: RemoteUser }
+		| { type: 'user_left'; id: string }
+		| { type: 'user_state'; user: RemoteUser }
+		| { type: 'chat'; message: ChatMessage };
+
+	const axialDirections = [
+		{ q: 1, r: 0, name: '+Q' },
+		{ q: 0, r: 1, name: '+R' },
+		{ q: -1, r: 1, name: '-Q +R' },
+		{ q: -1, r: 0, name: '-Q' },
+		{ q: 0, r: -1, name: '-R' },
+		{ q: 1, r: -1, name: '+Q -R' }
+	];
+
+	let sceneHost = $state<HTMLDivElement | null>(null);
+	let bookModalMain = $state<HTMLDivElement | null>(null);
+	let pageTextElement = $state<HTMLPreElement | null>(null);
+	let chatLogElement = $state<HTMLDivElement | null>(null);
+
+	let startOpen = $state(true);
+	let startQ = $state(0);
+	let startR = $state(0);
+	let playerName = $state('');
+	let currentRoom = $state<Room>({ q: 0, r: 0 });
+	let roomHint = $state('Click a book or walk through one of the two passages.');
+	let jumpOpen = $state(false);
+	let jumpQ = $state(0);
+	let jumpR = $state(0);
+	let bookOpen = $state(false);
+	let currentBook = $state<BookData | null>(null);
+	let currentBookPage = $state(1);
+	let currentPageText = $state('');
+	let searchQuery = $state('');
+	let searchStatus = $state('No search');
+	let searchMatches = $state<TextMatch[]>([]);
+	let activeSearchMatch = $state(-1);
+	let pageSegments = $state<TextSegment[]>([]);
+	let hoverText = $state('');
+	let hoverVisible = $state(false);
+	let toastMessage = $state('');
+	let toastVisible = $state(false);
+	let wsStatus = $state<'offline' | 'connecting' | 'online'>('offline');
+	let activeUsers = $state<RemoteUser[]>([]);
+	let chatMessages = $state<ChatMessage[]>([]);
+	let chatDraft = $state('');
+
+	let roomAddressText = $derived(`Q ${currentRoom.q} · R ${currentRoom.r} · S ${-currentRoom.q - currentRoom.r}`);
+	let currentBookAddress = $derived(currentBook ? bookAddressString(currentBook, currentBookPage) : '');
+	let roomKeyText = $derived(roomKey(currentRoom));
+	let canSendChat = $derived(wsStatus === 'online' && chatDraft.trim().length > 0);
+	let connectionLabel = $derived(
+		wsStatus === 'online' ? 'Live' : wsStatus === 'connecting' ? 'Connecting' : 'Offline'
+	);
+
+	let scene!: THREE.Scene;
+	let camera!: THREE.PerspectiveCamera;
+	let renderer!: THREE.WebGLRenderer;
+	let roomGroup!: THREE.Group;
+	let remoteGroup!: THREE.Group;
+	let flameLight!: THREE.PointLight;
+	let matFloor!: THREE.MeshStandardMaterial;
+	let matCeil!: THREE.MeshStandardMaterial;
+	let matWall!: THREE.MeshStandardMaterial;
+	let matShelf!: THREE.MeshStandardMaterial;
+	let matTrim!: THREE.MeshStandardMaterial;
+	let matRug!: THREE.MeshStandardMaterial;
+	let matCandle!: THREE.MeshStandardMaterial;
+	let matPortal!: THREE.MeshStandardMaterial;
+	let matPortalHover!: THREE.MeshStandardMaterial;
+	let matPaperEdge!: THREE.MeshStandardMaterial;
+	let bookGeometry!: THREE.BoxGeometry;
+	let shelfGeometry!: THREE.BoxGeometry;
+	let wallGeometry!: THREE.BoxGeometry;
+	let trimGeometry!: THREE.BoxGeometry;
+	let portalGeometry!: THREE.PlaneGeometry;
+	let raycaster!: THREE.Raycaster;
+	let pointerCenter!: THREE.Vector2;
+	let hexVertices!: THREE.Vector3[];
+	let sides!: {
+		a: THREE.Vector3;
+		b: THREE.Vector3;
+		center: THREE.Vector3;
+		dir: THREE.Vector3;
+		normal: THREE.Vector3;
+		inward: THREE.Vector3;
+		len: number;
+		angle: number;
+	}[];
+
+	const books: THREE.Mesh[] = [];
+	const portals: THREE.Mesh[] = [];
+	const hoverables: Hoverable[] = [];
+	const candleFlames: THREE.Mesh[] = [];
+	const keys = new Set<string>();
+	const remoteUsersById = new Map<string, RemoteUser>();
+	const remoteAvatars = new Map<string, RemoteAvatar>();
+
+	let hovered: Hoverable | null = null;
+	let yaw = Math.PI;
+	let pitch = 0;
+	let frameId = 0;
+	let toastTimer = 0;
+	let websocket: WebSocket | null = null;
+	let clientId = $state('');
+	let reconnectTimer = 0;
+	let destroyed = false;
+	let lastStateSentAt = 0;
+	let lastStatePayload = '';
+
+	onMount(() => {
+		playerName = loadPlayerName();
+
+		const last = loadLastRoom();
+		if (last && Number.isFinite(last.q) && Number.isFinite(last.r)) {
+			startQ = last.q;
+			startR = last.r;
+		}
+
+		setupScene();
+		resetSearch(true);
+		makeRoom(parseIntSafe(startQ, 0), parseIntSafe(startR, 0));
+		frameId = requestAnimationFrame(animate);
+
+		window.addEventListener('keydown', handleKeydown);
+		window.addEventListener('keyup', handleKeyup);
+		window.addEventListener('mousemove', handleMouseMove);
+		window.addEventListener('resize', handleResize);
+		renderer.domElement.addEventListener('click', handleSceneClick);
+	});
+
+	onDestroy(() => {
+		destroyed = true;
+		window.clearTimeout(toastTimer);
+		window.clearTimeout(reconnectTimer);
+		cancelAnimationFrame(frameId);
+		disconnectRealtime();
+		releaseLookLock();
+
+		window.removeEventListener('keydown', handleKeydown);
+		window.removeEventListener('keyup', handleKeyup);
+		window.removeEventListener('mousemove', handleMouseMove);
+		window.removeEventListener('resize', handleResize);
+		renderer?.domElement.removeEventListener('click', handleSceneClick);
+
+		clearRemoteUsers();
+		clearRoom();
+		disposeMaterial([
+			matFloor,
+			matCeil,
+			matWall,
+			matShelf,
+			matTrim,
+			matRug,
+			matCandle,
+			matPortal,
+			matPortalHover,
+			matPaperEdge
+		]);
+		bookGeometry?.dispose();
+		shelfGeometry?.dispose();
+		wallGeometry?.dispose();
+		trimGeometry?.dispose();
+		portalGeometry?.dispose();
+		renderer?.dispose();
+		renderer?.domElement.remove();
+	});
+
+	function setupScene() {
+		scene = new THREE.Scene();
+		scene.background = new THREE.Color(0x140d07);
+		scene.fog = new THREE.FogExp2(0x1a1009, 0.022);
+
+		camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 280);
+		camera.position.set(0, 1.65, 3);
+		camera.rotation.order = 'YXZ';
+
+		renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+		renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+		renderer.setSize(window.innerWidth, window.innerHeight);
+		renderer.outputColorSpace = THREE.SRGBColorSpace;
+		renderer.toneMapping = THREE.ACESFilmicToneMapping;
+		renderer.toneMappingExposure = 1.35;
+		renderer.shadowMap.enabled = true;
+		renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+		sceneHost?.appendChild(renderer.domElement);
+
+		roomGroup = new THREE.Group();
+		remoteGroup = new THREE.Group();
+		scene.add(roomGroup);
+		scene.add(remoteGroup);
+
+		const hemi = new THREE.HemisphereLight(0xffe7c4, 0x2a160a, 1.35);
+		scene.add(hemi);
+
+		flameLight = new THREE.PointLight(0xffca74, 4.6, 48, 1.6);
+		flameLight.position.set(0, 4.55, 0);
+		flameLight.castShadow = true;
+		flameLight.shadow.mapSize.set(1024, 1024);
+		flameLight.shadow.bias = -0.0008;
+		scene.add(flameLight);
+
+		const tableLight = new THREE.PointLight(0xffd9a0, 1.6, 14, 2.0);
+		tableLight.position.set(0, 1.7, 0);
+		scene.add(tableLight);
+
+		const shelfFill = new THREE.PointLight(0xffe0ad, 1.1, 34, 1.35);
+		shelfFill.position.set(0, 2.35, 0);
+		scene.add(shelfFill);
+
+		matFloor = new THREE.MeshStandardMaterial({
+			map: woodTexture(5, 0x91e10f5a),
+			color: 0xb89066,
+			roughness: 0.82,
+			metalness: 0.04
+		});
+		matCeil = new THREE.MeshStandardMaterial({
+			map: plasterTexture('#3a2a1c', 3, 0x3c170b),
+			color: 0x8a6a48,
+			roughness: 0.95
+		});
+		matWall = new THREE.MeshStandardMaterial({
+			map: plasterTexture('#7a5530', 2, 0x7a5530),
+			color: 0xb89064,
+			roughness: 0.86
+		});
+		matShelf = new THREE.MeshStandardMaterial({
+			map: woodTexture(2, 0x5e351d),
+			color: 0x8a5e34,
+			roughness: 0.66,
+			metalness: 0.05
+		});
+		matTrim = new THREE.MeshStandardMaterial({ color: 0xc99a52, roughness: 0.42, metalness: 0.55 });
+		matRug = new THREE.MeshStandardMaterial({ map: rugTexture(), roughness: 0.95 });
+		matCandle = new THREE.MeshStandardMaterial({
+			color: 0xfff0d0,
+			emissive: 0xffb24a,
+			emissiveIntensity: 2.4
+		});
+		matPortal = new THREE.MeshStandardMaterial({
+			color: 0xffd28a,
+			emissive: 0xb86a18,
+			emissiveIntensity: 0.9,
+			transparent: true,
+			opacity: 0.45,
+			side: THREE.DoubleSide
+		});
+		matPortalHover = new THREE.MeshStandardMaterial({
+			color: 0xffe7b5,
+			emissive: 0xff9b2d,
+			emissiveIntensity: 1.25,
+			transparent: true,
+			opacity: 0.62,
+			side: THREE.DoubleSide
+		});
+		matPaperEdge = new THREE.MeshStandardMaterial({ color: 0xe8d9b0, roughness: 0.92 });
+
+		raycaster = new THREE.Raycaster();
+		pointerCenter = new THREE.Vector2(0, 0);
+		bookGeometry = new THREE.BoxGeometry(0.42, 0.68, 0.3);
+		shelfGeometry = new THREE.BoxGeometry(1, 0.12, 0.55);
+		wallGeometry = new THREE.BoxGeometry(1, WALL_HEIGHT, 0.28);
+		trimGeometry = new THREE.BoxGeometry(1, 0.12, 0.18);
+		portalGeometry = new THREE.PlaneGeometry(DOOR_WIDTH * 0.82, 3.1);
+
+		hexVertices = Array.from({ length: 6 }, (_, i) => {
+			const angle = Math.PI / 6 + i * (Math.PI / 3);
+			return new THREE.Vector3(Math.cos(angle) * HEX_R, 0, Math.sin(angle) * HEX_R);
+		});
+		sides = Array.from({ length: 6 }, (_, i) => {
+			const a = hexVertices[i];
+			const b = hexVertices[(i + 1) % 6];
+			const center = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
+			const dir = new THREE.Vector3().subVectors(b, a).normalize();
+			const normal = center.clone().normalize();
+			const inward = normal.clone().multiplyScalar(-1);
+			const len = a.distanceTo(b);
+			const angle = Math.atan2(dir.z, dir.x);
+			return { a, b, center, dir, normal, inward, len, angle };
+		});
+		updateCameraRotation();
+	}
+
+	function noise2(
+		ctx: CanvasRenderingContext2D,
+		width: number,
+		height: number,
+		amount: number,
+		random = Math.random
+	) {
+		const image = ctx.getImageData(0, 0, width, height);
+		const data = image.data;
+		for (let i = 0; i < data.length; i += 4) {
+			const noise = (random() - 0.5) * amount;
+			data[i] = clamp(data[i] + noise, 0, 255);
+			data[i + 1] = clamp(data[i + 1] + noise, 0, 255);
+			data[i + 2] = clamp(data[i + 2] + noise, 0, 255);
+		}
+		ctx.putImageData(image, 0, 0);
+	}
+
+	function woodTexture(repeat = 4, seed = 0x12345678) {
+		const random = mulberry32(seed);
+		const canvas = document.createElement('canvas');
+		canvas.width = 512;
+		canvas.height = 512;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) throw new Error('Canvas 2D context unavailable.');
+
+		ctx.fillStyle = '#3c2814';
+		ctx.fillRect(0, 0, 512, 512);
+		for (let plank = 0; plank < 8; plank++) {
+			const y = plank * 64;
+			const shade = 30 + Math.floor(random() * 26);
+			ctx.fillStyle = `rgb(${shade + 36},${shade + 18},${Math.floor(shade * 0.5)})`;
+			ctx.fillRect(0, y, 512, 62);
+			for (let grain = 0; grain < 18; grain++) {
+				ctx.strokeStyle = `rgba(20,12,5,${0.05 + random() * 0.12})`;
+				ctx.lineWidth = 0.5 + random();
+				ctx.beginPath();
+				const grainY = y + random() * 62;
+				ctx.moveTo(0, grainY);
+				ctx.bezierCurveTo(
+					170,
+					grainY + (random() - 0.5) * 8,
+					340,
+					grainY + (random() - 0.5) * 8,
+					512,
+					grainY + (random() - 0.5) * 6
+				);
+				ctx.stroke();
+			}
+			ctx.fillStyle = 'rgba(0,0,0,0.35)';
+			ctx.fillRect(0, y + 62, 512, 2);
+		}
+		noise2(ctx, 512, 512, 14, random);
+		const texture = new THREE.CanvasTexture(canvas);
+		texture.wrapS = THREE.RepeatWrapping;
+		texture.wrapT = THREE.RepeatWrapping;
+		texture.repeat.set(repeat, repeat);
+		texture.anisotropy = 8;
+		texture.colorSpace = THREE.SRGBColorSpace;
+		return texture;
+	}
+
+	function plasterTexture(base = '#6b4a2c', repeat = 2, seed = 0x2468acef) {
+		const random = mulberry32(seed);
+		const canvas = document.createElement('canvas');
+		canvas.width = 256;
+		canvas.height = 256;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) throw new Error('Canvas 2D context unavailable.');
+
+		ctx.fillStyle = base;
+		ctx.fillRect(0, 0, 256, 256);
+		for (let i = 0; i < 1400; i++) {
+			ctx.fillStyle = `rgba(${random() < 0.5 ? '40,26,12' : '150,110,60'},${random() * 0.06})`;
+			const radius = 4 + random() * 26;
+			ctx.beginPath();
+			ctx.arc(random() * 256, random() * 256, radius, 0, Math.PI * 2);
+			ctx.fill();
+		}
+		noise2(ctx, 256, 256, 18, random);
+		const texture = new THREE.CanvasTexture(canvas);
+		texture.wrapS = THREE.RepeatWrapping;
+		texture.wrapT = THREE.RepeatWrapping;
+		texture.repeat.set(repeat, repeat);
+		texture.anisotropy = 8;
+		texture.colorSpace = THREE.SRGBColorSpace;
+		return texture;
+	}
+
+	function rugTexture(seed = 0x369cf00d) {
+		const random = mulberry32(seed);
+		const canvas = document.createElement('canvas');
+		canvas.width = 512;
+		canvas.height = 512;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) throw new Error('Canvas 2D context unavailable.');
+
+		const centerX = 256;
+		const centerY = 256;
+		ctx.fillStyle = '#5a1c1c';
+		ctx.fillRect(0, 0, 512, 512);
+		const rings = ['#7a2a26', '#caa24a', '#3a5d52', '#caa24a', '#7a2a26'];
+		rings.forEach((color, index) => {
+			ctx.strokeStyle = color;
+			ctx.lineWidth = 14 - index;
+			ctx.beginPath();
+			ctx.arc(centerX, centerY, 230 - index * 42, 0, Math.PI * 2);
+			ctx.stroke();
+		});
+		ctx.fillStyle = '#caa24a';
+		for (let segment = 0; segment < 24; segment++) {
+			const angle = (segment / 24) * Math.PI * 2 + (random() - 0.5) * 0.08;
+			ctx.save();
+			ctx.translate(centerX + Math.cos(angle) * 205, centerY + Math.sin(angle) * 205);
+			ctx.rotate(angle);
+			ctx.fillRect(-6, -6, 12, 12);
+			ctx.restore();
+		}
+		ctx.fillStyle = '#caa24a';
+		ctx.beginPath();
+		ctx.arc(centerX, centerY, 24, 0, Math.PI * 2);
+		ctx.fill();
+		noise2(ctx, 512, 512, 10, random);
+		const texture = new THREE.CanvasTexture(canvas);
+		texture.anisotropy = 8;
+		texture.colorSpace = THREE.SRGBColorSpace;
+		return texture;
+	}
+
+	function spineTexture(title: string, hex: string) {
+		const width = 64;
+		const height = 256;
+		const canvas = document.createElement('canvas');
+		canvas.width = width;
+		canvas.height = height;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) throw new Error('Canvas 2D context unavailable.');
+
+		const gradient = ctx.createLinearGradient(0, 0, width, 0);
+		gradient.addColorStop(0, '#000000');
+		gradient.addColorStop(0.5, hex);
+		gradient.addColorStop(1, '#000000');
+		ctx.fillStyle = hex;
+		ctx.fillRect(0, 0, width, height);
+		ctx.globalAlpha = 0.35;
+		ctx.fillStyle = gradient;
+		ctx.fillRect(0, 0, width, height);
+		ctx.globalAlpha = 1;
+		ctx.fillStyle = '#caa24a';
+		for (const y of [20, 36, 220, 236]) ctx.fillRect(6, y, width - 12, 2);
+
+		ctx.save();
+		ctx.translate(width / 2, height / 2);
+		ctx.rotate(-Math.PI / 2);
+		ctx.fillStyle = '#e7c25c';
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.font = '700 15px Georgia, "Times New Roman", serif';
+		let text = title.toUpperCase();
+		while (ctx.measureText(text).width > 150 && text.length > 3) text = text.slice(0, -1);
+		ctx.shadowColor = 'rgba(0,0,0,0.6)';
+		ctx.shadowBlur = 2;
+		ctx.fillText(text, 0, 0);
+		ctx.restore();
+
+		const texture = new THREE.CanvasTexture(canvas);
+		texture.anisotropy = 8;
+		texture.colorSpace = THREE.SRGBColorSpace;
+		return texture;
+	}
+
+	function fnv1a(str: string) {
+		let hash = 0x811c9dc5;
+		for (let i = 0; i < str.length; i++) {
+			hash ^= str.charCodeAt(i);
+			hash = Math.imul(hash, 0x01000193);
+		}
+		return hash >>> 0;
+	}
+
+	function mulberry32(seed: number) {
+		return function random() {
+			let t = (seed += 0x6d2b79f5);
+			t = Math.imul(t ^ (t >>> 15), t | 1);
+			t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+			return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+		};
+	}
+
+	function makeTitle(address: string) {
+		const random = mulberry32(fnv1a(`${address}|title`));
+		const words = 1 + Math.floor(random() * 3);
+		const output: string[] = [];
+		for (let word = 0; word < words; word++) {
+			const length = 3 + Math.floor(random() * 6);
+			let text = '';
+			for (let letter = 0; letter < length; letter++) {
+				text += LETTERS[Math.floor(random() * LETTERS.length)];
+			}
+			output.push(text);
+		}
+		return output.join(' ');
+	}
+
+	function generatePageText(book: BookData, page: number) {
+		const key = `${book.q},${book.r}|w${book.wall}|s${book.shelf}|v${book.volume}|p${page}`;
+		const random = mulberry32(fnv1a(key));
+		const lines: string[] = [];
+		for (let line = 0; line < 40; line++) {
+			let text = '';
+			for (let column = 0; column < 80; column++) {
+				const index = Math.floor(random() * ALPHABET.length);
+				text += ALPHABET[index];
+			}
+			lines.push(text);
+		}
+		return lines.join('\n');
+	}
+
+	function bookAddressString(book: BookData, page = currentBookPage) {
+		const s = -book.q - book.r;
+		return `hex(q:${book.q}, r:${book.r}, s:${s}) / wall:${book.wall} / shelf:${book.shelf} / volume:${book.volume} / page:${page}`;
+	}
+
+	function sideInfo(index: number) {
+		return sides[index];
+	}
+
+	function orientAlong(mesh: THREE.Object3D, dir: THREE.Vector3) {
+		mesh.rotation.y = -Math.atan2(dir.z, dir.x);
+	}
+
+	function isPassageSide(index: number) {
+		return PASSAGE_SIDES.includes(index);
+	}
+
+	function bookWallNumber(side: number) {
+		return BOOK_SIDES.indexOf(side) + 1;
+	}
+
+	function putBox(mesh: THREE.Object3D, center: THREE.Vector3, dir: THREE.Vector3, y: number, inwardOffset = 0) {
+		mesh.position.copy(center).addScaledVector(center.clone().normalize().multiplyScalar(-1), inwardOffset);
+		mesh.position.y = y;
+		orientAlong(mesh, dir);
+	}
+
+	function makeRoom(q: number, r: number) {
+		currentRoom = { q, r };
+		clearRoom();
+		roomHint = 'Address is deterministic: each book regenerates the same pages.';
+		saveLastRoom(currentRoom);
+
+		const floor = new THREE.Mesh(new THREE.CylinderGeometry(HEX_R, HEX_R, 0.16, 6, 1, false, Math.PI / 6), matFloor);
+		floor.position.y = -0.08;
+		floor.receiveShadow = true;
+		roomGroup.add(floor);
+
+		const ceiling = new THREE.Mesh(new THREE.CylinderGeometry(HEX_R, HEX_R, 0.12, 6, 1, false, Math.PI / 6), matCeil);
+		ceiling.position.y = WALL_HEIGHT + 0.06;
+		roomGroup.add(ceiling);
+
+		const rug = new THREE.Mesh(new THREE.CircleGeometry(3.6, 48), matRug);
+		rug.rotation.x = -Math.PI / 2;
+		rug.position.y = 0.012;
+		rug.receiveShadow = true;
+		roomGroup.add(rug);
+
+		const table = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.05, 0.12, 32), matShelf);
+		table.position.y = 0.92;
+		table.castShadow = true;
+		table.receiveShadow = true;
+		roomGroup.add(table);
+
+		const tableLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.86, 16), matShelf);
+		tableLeg.position.y = 0.45;
+		roomGroup.add(tableLeg);
+
+		for (let stool = 0; stool < 2; stool++) {
+			const angle = stool * Math.PI;
+			const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.12, 20), matTrim);
+			seat.position.set(Math.cos(angle) * 1.9, 0.54, Math.sin(angle) * 1.9);
+			seat.castShadow = true;
+			roomGroup.add(seat);
+			const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.5, 12), matShelf);
+			leg.position.set(Math.cos(angle) * 1.9, 0.25, Math.sin(angle) * 1.9);
+			roomGroup.add(leg);
+		}
+
+		const chandelier = new THREE.Group();
+		chandelier.position.y = 4.55;
+		const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.4, 8), matTrim);
+		chain.position.y = 0.7;
+		chain.castShadow = true;
+		chandelier.add(chain);
+		const ring = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.07, 12, 40), matTrim);
+		ring.rotation.x = Math.PI / 2;
+		ring.castShadow = true;
+		chandelier.add(ring);
+		const innerRing = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.05, 10, 32), matTrim);
+		innerRing.rotation.x = Math.PI / 2;
+		innerRing.position.y = 0.18;
+		innerRing.castShadow = true;
+		chandelier.add(innerRing);
+
+		for (let candleIndex = 0; candleIndex < 8; candleIndex++) {
+			const angle = (candleIndex * Math.PI * 2) / 8;
+			const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.3, 10), matCeil);
+			candle.position.set(Math.cos(angle) * 0.95, 0.2, Math.sin(angle) * 0.95);
+			candle.castShadow = true;
+			chandelier.add(candle);
+
+			const flame = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), matCandle);
+			flame.position.set(Math.cos(angle) * 0.95, 0.4, Math.sin(angle) * 0.95);
+			flame.scale.y = 1.7;
+			flame.castShadow = true;
+			candleFlames.push(flame);
+			chandelier.add(flame);
+		}
+
+		const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.22, 20, 14), matCandle);
+		lamp.position.y = 0.12;
+		lamp.castShadow = true;
+		candleFlames.push(lamp);
+		chandelier.add(lamp);
+		roomGroup.add(chandelier);
+
+		for (let side = 0; side < 6; side++) buildWall(side, q, r);
+	}
+
+	function buildWall(index: number, q: number, r: number) {
+		const info = sideInfo(index);
+		if (isPassageSide(index)) {
+			buildPassage(info, index);
+		} else {
+			buildBookWall(info, index, q, r);
+		}
+	}
+
+	function buildPassage(info: (typeof sides)[number], index: number) {
+		const halfRest = (info.len - DOOR_WIDTH) / 2;
+		const leftCenter = info.center.clone().addScaledVector(info.dir, -(DOOR_WIDTH / 2 + halfRest / 2));
+		const rightCenter = info.center.clone().addScaledVector(info.dir, DOOR_WIDTH / 2 + halfRest / 2);
+
+		for (const center of [leftCenter, rightCenter]) {
+			const panel = new THREE.Mesh(wallGeometry, matWall);
+			panel.scale.set(halfRest, 1, 1);
+			putBox(panel, center, info.dir, WALL_HEIGHT / 2);
+			panel.castShadow = true;
+			panel.receiveShadow = true;
+			roomGroup.add(panel);
+		}
+
+		const lintel = new THREE.Mesh(wallGeometry, matWall);
+		lintel.scale.set(DOOR_WIDTH, 0.28, 1);
+		putBox(lintel, info.center.clone(), info.dir, WALL_HEIGHT - 0.85);
+		lintel.castShadow = true;
+		roomGroup.add(lintel);
+
+		for (const side of [-1, 1]) {
+			const post = new THREE.Mesh(wallGeometry, matTrim);
+			post.scale.set(0.08, 0.9, 0.72);
+			const postCenter = info.center.clone().addScaledVector(info.dir, (side * DOOR_WIDTH) / 2);
+			putBox(post, postCenter, info.dir, WALL_HEIGHT / 2 - 0.18, 0.16);
+			post.castShadow = true;
+			roomGroup.add(post);
+		}
+
+		const topTrim = new THREE.Mesh(trimGeometry, matTrim);
+		topTrim.scale.set(info.len, 1, 1);
+		putBox(topTrim, info.center.clone(), info.dir, WALL_HEIGHT - 0.12, 0.2);
+		roomGroup.add(topTrim);
+
+		const portal = new THREE.Mesh(portalGeometry, matPortal) as Hoverable;
+		portal.position.copy(info.center).addScaledVector(info.inward, 0.07);
+		portal.position.y = 1.72;
+		portal.rotation.y = -Math.atan2(info.normal.x, info.normal.z);
+		portal.userData = { type: 'portal', side: index, label: portalLabel(index) };
+		roomGroup.add(portal);
+		portals.push(portal);
+		hoverables.push(portal);
+
+		const label = createTextSprite(portalLabel(index), 0.62);
+		label.position.copy(info.center).addScaledVector(info.inward, 0.48);
+		label.position.y = 3.72;
+		label.userData = { noRay: true, disposeMaterial: true };
+		roomGroup.add(label);
+	}
+
+	function buildSconce(info: (typeof sides)[number], along: number, y: number) {
+		const sconce = new THREE.Group();
+		sconce.position.copy(info.center).addScaledVector(info.dir, along).addScaledVector(info.inward, 0.04);
+		sconce.rotation.y = -Math.atan2(info.dir.z, info.dir.x);
+
+		const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.08, 0.24), matTrim);
+		bracket.position.set(0, y, 0.08);
+		bracket.castShadow = true;
+		sconce.add(bracket);
+
+		const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.08, 0.08, 12), matTrim);
+		cup.position.set(0, y + 0.08, 0.26);
+		cup.castShadow = true;
+		sconce.add(cup);
+
+		const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.24, 10), matCeil);
+		candle.position.set(0, y + 0.24, 0.26);
+		candle.castShadow = true;
+		sconce.add(candle);
+
+		const flame = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), matCandle);
+		flame.position.set(0, y + 0.43, 0.26);
+		flame.scale.y = 1.6;
+		flame.castShadow = true;
+		sconce.add(flame);
+		candleFlames.push(flame);
+		roomGroup.add(sconce);
+	}
+
+	function buildBookWall(info: (typeof sides)[number], index: number, q: number, r: number) {
+		const wallNumber = bookWallNumber(index);
+		const panel = new THREE.Mesh(wallGeometry, matWall);
+		panel.scale.set(info.len, 1, 1);
+		putBox(panel, info.center.clone(), info.dir, WALL_HEIGHT / 2);
+		panel.castShadow = true;
+		panel.receiveShadow = true;
+		roomGroup.add(panel);
+
+		const topTrim = new THREE.Mesh(trimGeometry, matTrim);
+		topTrim.scale.set(info.len, 1, 1);
+		putBox(topTrim, info.center.clone(), info.dir, WALL_HEIGHT - 0.12, 0.2);
+		roomGroup.add(topTrim);
+
+		const bottomTrim = new THREE.Mesh(trimGeometry, matTrim);
+		bottomTrim.scale.set(info.len, 1, 1);
+		putBox(bottomTrim, info.center.clone(), info.dir, 0.18, 0.18);
+		roomGroup.add(bottomTrim);
+
+		buildSconce(info, -info.len * 0.28, 3.05);
+		buildSconce(info, info.len * 0.28, 3.05);
+
+		for (let shelf = 1; shelf <= SHELVES_PER_WALL; shelf++) {
+			const y = 0.95 + (shelf - 1) * 0.88;
+			const shelfMesh = new THREE.Mesh(shelfGeometry, matShelf);
+			shelfMesh.scale.set(info.len * 0.9, 1, 1);
+			putBox(shelfMesh, info.center.clone(), info.dir, y - 0.38, 0.52);
+			shelfMesh.castShadow = true;
+			shelfMesh.receiveShadow = true;
+			roomGroup.add(shelfMesh);
+
+			for (let volume = 1; volume <= VOLUMES_PER_SHELF; volume++) {
+				const u = THREE.MathUtils.lerp(-info.len * 0.43, info.len * 0.43, (volume - 0.5) / VOLUMES_PER_SHELF);
+				const seed = fnv1a(`${q},${r},${index},${shelf},${volume}`);
+				const width = 0.2 + ((seed >>> 3) % 8) * 0.01;
+				const height = 0.52 + ((seed >>> 9) % 12) * 0.014;
+				const depth = 0.24 + ((seed >>> 15) % 6) * 0.012;
+				const title = makeTitle(`${q},${r},${wallNumber},${shelf},${volume}`);
+				const spineHex = SPINE_COLORS[seed % SPINE_COLORS.length];
+				const spineMat = new THREE.MeshStandardMaterial({
+					map: spineTexture(title, spineHex),
+					roughness: 0.6,
+					metalness: 0.08
+				});
+				const faces = [matPaperEdge, matPaperEdge, matPaperEdge, matPaperEdge, spineMat, spineMat];
+				const book = new THREE.Mesh(bookGeometry, faces) as Hoverable;
+				book.scale.set(width / 0.42, height / 0.68, depth / 0.3);
+				const bookCenter = info.center.clone().addScaledVector(info.dir, u).addScaledVector(info.inward, 0.76);
+				book.position.copy(bookCenter);
+				book.position.y = y + height * 0.43;
+				orientAlong(book, info.dir);
+				book.castShadow = true;
+				book.receiveShadow = true;
+				book.userData = {
+					type: 'book',
+					q,
+					r,
+					wall: wallNumber,
+					shelf,
+					volume,
+					title,
+					baseMaterial: faces,
+					spineMat
+				};
+				books.push(book);
+				hoverables.push(book);
+				roomGroup.add(book);
+			}
+		}
+	}
+
+	function portalLabel(index: number) {
+		const direction = axialDirections[index];
+		const passageNumber = PASSAGE_SIDES.indexOf(index) + 1;
+		return `Passage ${passageNumber}: ${currentRoom.q + direction.q}, ${currentRoom.r + direction.r}`;
+	}
+
+	function createTextSprite(text: string, size = 0.52) {
+		const canvas = document.createElement('canvas');
+		canvas.width = 512;
+		canvas.height = 128;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) throw new Error('Canvas 2D context unavailable.');
+
+		ctx.clearRect(0, 0, canvas.width, canvas.height);
+		ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+		roundRect(ctx, 18, 18, canvas.width - 36, canvas.height - 36, 28);
+		ctx.fill();
+		ctx.strokeStyle = 'rgba(255,223,140,0.45)';
+		ctx.lineWidth = 3;
+		ctx.stroke();
+		ctx.fillStyle = '#ffdf8c';
+		ctx.font = '700 40px ui-monospace, SFMono-Regular, Menlo, monospace';
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
+
+		const texture = new THREE.CanvasTexture(canvas);
+		texture.anisotropy = 4;
+		const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false });
+		const sprite = new THREE.Sprite(material);
+		sprite.scale.set(4.4 * size, 1.1 * size, 1);
+		return sprite;
+	}
+
+	function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number) {
+		ctx.beginPath();
+		ctx.moveTo(x + radius, y);
+		ctx.arcTo(x + width, y, x + width, y + height, radius);
+		ctx.arcTo(x + width, y + height, x, y + height, radius);
+		ctx.arcTo(x, y + height, x, y, radius);
+		ctx.arcTo(x, y, x + width, y, radius);
+		ctx.closePath();
+	}
+
+	function clearRoom() {
+		for (const book of books) disposeMaterial((book.userData as BookData).spineMat);
+		candleFlames.length = 0;
+
+		while (roomGroup?.children.length) {
+			const object = roomGroup.children[roomGroup.children.length - 1];
+			roomGroup.remove(object);
+			object.traverse((node) => {
+				const mesh = node as THREE.Mesh;
+				if (
+					mesh.geometry &&
+					![bookGeometry, shelfGeometry, wallGeometry, trimGeometry, portalGeometry].includes(
+						mesh.geometry as THREE.BufferGeometry
+					)
+				) {
+					mesh.geometry.dispose();
+				}
+				if (node.userData.disposeMaterial) disposeMaterial((mesh as THREE.Mesh).material);
+			});
+		}
+
+		books.length = 0;
+		portals.length = 0;
+		hoverables.length = 0;
+		hovered = null;
+		hoverVisible = false;
+	}
+
+	function updateCameraRotation() {
+		pitch = clamp(pitch, -1.25, 1.18);
+		camera.rotation.y = yaw;
+		camera.rotation.x = pitch;
+	}
+
+	function sceneIsActive() {
+		return !startOpen && !bookOpen && !jumpOpen;
+	}
+
+	function requestLookLock() {
+		if (!sceneIsActive() || document.pointerLockElement === renderer.domElement || !renderer.domElement.requestPointerLock) return;
+		const lock = renderer.domElement.requestPointerLock();
+		if (lock?.catch) lock.catch(() => undefined);
+	}
+
+	function releaseLookLock() {
+		if (document.pointerLockElement === renderer?.domElement) document.exitPointerLock?.();
+	}
+
+	function handleKeydown(event: KeyboardEvent) {
+		if (event.key === 'Escape') {
+			closeModals();
+			return;
+		}
+		if (!sceneIsActive() || isTypingTarget(event.target)) return;
+		const key = event.key.toLowerCase();
+		keys.add(key);
+		if (key.startsWith('arrow')) event.preventDefault();
+	}
+
+	function handleKeyup(event: KeyboardEvent) {
+		keys.delete(event.key.toLowerCase());
+	}
+
+	function handleMouseMove(event: MouseEvent) {
+		if (!sceneIsActive()) return;
+		const locked = document.pointerLockElement === renderer.domElement;
+		if (!locked && event.target !== renderer.domElement) return;
+		const dx = event.movementX || 0;
+		const dy = event.movementY || 0;
+		if (Math.abs(dx) + Math.abs(dy) === 0) return;
+		yaw -= dx * 0.0028;
+		pitch -= dy * 0.0028;
+		updateCameraRotation();
+	}
+
+	function handleSceneClick() {
+		if (!sceneIsActive()) return;
+		interact();
+		requestLookLock();
+	}
+
+	function handleResize() {
+		camera.aspect = window.innerWidth / window.innerHeight;
+		camera.updateProjectionMatrix();
+		renderer.setSize(window.innerWidth, window.innerHeight);
+	}
+
+	function movePlayer(dt: number) {
+		const speed = (keys.has('shift') ? 7.5 : 4.0) * dt;
+		const forward = new THREE.Vector3();
+		camera.getWorldDirection(forward);
+		forward.y = 0;
+		forward.normalize();
+		const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+		const delta = new THREE.Vector3();
+
+		if (keys.has('w') || keys.has('arrowup')) delta.add(forward);
+		if (keys.has('s') || keys.has('arrowdown')) delta.sub(forward);
+		if (keys.has('d') || keys.has('arrowright')) delta.add(right);
+		if (keys.has('a') || keys.has('arrowleft')) delta.sub(right);
+
+		if (delta.lengthSq() > 0) {
+			delta.normalize().multiplyScalar(speed);
+			camera.position.add(delta);
+		}
+		camera.position.y = 1.65;
+		enforceHexBounds();
+	}
+
+	function enforceHexBounds() {
+		const position2 = new THREE.Vector3(camera.position.x, 0, camera.position.z);
+		for (let side = 0; side < 6; side++) {
+			const info = sideInfo(side);
+			const dot = position2.dot(info.normal);
+			const along = position2.dot(info.dir);
+			const nearPassage = isPassageSide(side) && Math.abs(along) < DOOR_WIDTH * 0.62;
+
+			if (dot > APOTHEM + 0.18 && nearPassage) {
+				enterNeighbor(side);
+				return;
+			}
+
+			if (dot > APOTHEM - 0.32 && !nearPassage) {
+				const correction = dot - (APOTHEM - 0.32);
+				camera.position.addScaledVector(info.normal, -correction);
+			}
+		}
+	}
+
+	function enterNeighbor(side: number) {
+		if (!isPassageSide(side)) return;
+		const direction = axialDirections[side];
+		const info = sideInfo(side);
+		const nextQ = currentRoom.q + direction.q;
+		const nextR = currentRoom.r + direction.r;
+		makeRoom(nextQ, nextR);
+		camera.position.copy(info.normal.clone().multiplyScalar(-(APOTHEM - 1.55)));
+		camera.position.y = 1.65;
+		const look = info.normal.clone().normalize();
+		yaw = Math.atan2(-look.x, -look.z);
+		pitch = 0;
+		updateCameraRotation();
+		joinRealtimeRoom();
+		sendLocalState(true);
+		showToast(`Entered hex room Q ${nextQ}, R ${nextR}, S ${-nextQ - nextR}`);
+	}
+
+	function jumpToRoom(q: number, r: number) {
+		makeRoom(q, r);
+		camera.position.set(0, 1.65, 3);
+		yaw = Math.PI;
+		pitch = 0;
+		updateCameraRotation();
+		joinRealtimeRoom();
+		sendLocalState(true);
+		showToast(`Entered hex room Q ${q}, R ${r}, S ${-q - r}`);
+	}
+
+	function updateHover() {
+		raycaster.setFromCamera(pointerCenter, camera);
+		const hits = raycaster.intersectObjects(hoverables, false).filter((hit) => !hit.object.userData.noRay);
+		const hit = (hits[0]?.object as Hoverable | undefined) ?? null;
+
+		if (hovered && hovered !== hit) {
+			if (hovered.userData.type === 'book' && hovered.userData.spineMat) {
+				hovered.userData.spineMat.emissive.setHex(0x000000);
+				hovered.userData.spineMat.emissiveIntensity = 0;
+				hovered.material = hovered.userData.baseMaterial ?? hovered.material;
+			}
+			if (hovered.userData.type === 'portal') hovered.material = matPortal;
+		}
+
+		hovered = hit;
+		if (hovered) {
+			if (hovered.userData.type === 'book' && hovered.userData.spineMat) {
+				hovered.userData.spineMat.emissive.setHex(0x6a410f);
+				hovered.userData.spineMat.emissiveIntensity = 0.85;
+				hovered.material = hovered.userData.baseMaterial ?? hovered.material;
+				hoverText = `“${hovered.userData.title}” — Wall ${hovered.userData.wall}, Shelf ${hovered.userData.shelf}, Volume ${hovered.userData.volume}`;
+			} else if (hovered.userData.type === 'portal') {
+				hovered.material = matPortalHover;
+				hoverText = `Passage: ${hovered.userData.label}`;
+			}
+			hoverVisible = true;
+		} else {
+			hoverVisible = false;
+		}
+	}
+
+	function interact() {
+		if (!hovered) return;
+		if (hovered.userData.type === 'book') {
+			openBook(hovered.userData);
+		} else if (hovered.userData.type === 'portal') {
+			enterNeighbor(hovered.userData.side);
+		}
+	}
+
+	function openBook(data: BookData) {
+		releaseLookLock();
+		keys.clear();
+		currentBook = { ...data };
+		currentBookPage = 1;
+		searchQuery = '';
+		resetSearch(true);
+		renderPage();
+		bookOpen = true;
+	}
+
+	function renderPage() {
+		if (!currentBook) return;
+		currentBookPage = clamp(parseIntSafe(currentBookPage, 1), 1, PAGES_PER_VOLUME);
+		currentPageText = generatePageText(currentBook, currentBookPage);
+		activeSearchMatch = -1;
+		const hasSearch = searchQuery.length > 0;
+		renderSearchHighlights(hasSearch);
+		if (!hasSearch || searchMatches.length === 0) {
+			void tick().then(() => {
+				if (bookModalMain) bookModalMain.scrollTop = 0;
+			});
+		}
+	}
+
+	function findTextMatches(text: string, query: string) {
+		if (!query) return [];
+		const haystack = text.toLowerCase();
+		const needle = query.toLowerCase();
+		const matches: TextMatch[] = [];
+		let start = 0;
+
+		while (start < haystack.length) {
+			const index = haystack.indexOf(needle, start);
+			if (index === -1) break;
+			matches.push({ start: index, end: index + needle.length });
+			start = index + Math.max(needle.length, 1);
+		}
+
+		return matches;
+	}
+
+	function renderSearchHighlights(scrollToMatch = false) {
+		searchMatches = findTextMatches(currentPageText, searchQuery);
+		if (searchMatches.length === 0) activeSearchMatch = -1;
+		if (searchMatches.length > 0 && activeSearchMatch === -1) activeSearchMatch = 0;
+		if (activeSearchMatch >= searchMatches.length) activeSearchMatch = 0;
+
+		const segments: TextSegment[] = [];
+		let cursor = 0;
+		for (const [index, match] of searchMatches.entries()) {
+			if (match.start > cursor) segments.push({ text: currentPageText.slice(cursor, match.start), hit: false });
+			segments.push({
+				text: currentPageText.slice(match.start, match.end),
+				hit: true,
+				active: index === activeSearchMatch
+			});
+			cursor = match.end;
+		}
+		segments.push({ text: currentPageText.slice(cursor), hit: false });
+		pageSegments = segments;
+		updateSearchStatus();
+
+		if (scrollToMatch && activeSearchMatch !== -1) {
+			void tick().then(scrollActiveMatchIntoView);
+		}
+	}
+
+	function updateSearchStatus() {
+		if (!searchQuery) {
+			searchStatus = 'No search';
+		} else if (searchMatches.length === 0) {
+			searchStatus = '0 matches';
+		} else {
+			searchStatus = `${activeSearchMatch + 1} / ${searchMatches.length}`;
+		}
+	}
+
+	function resetSearch(clearInput = false) {
+		if (clearInput) searchQuery = '';
+		searchMatches = [];
+		activeSearchMatch = -1;
+		pageSegments = currentPageText ? [{ text: currentPageText, hit: false }] : [];
+		updateSearchStatus();
+	}
+
+	function scrollActiveMatchIntoView() {
+		const active = pageTextElement?.querySelector('.search-hit.active');
+		active?.scrollIntoView({ block: 'center', inline: 'nearest' });
+	}
+
+	function moveSearchMatch(delta: number) {
+		if (searchMatches.length === 0) return;
+		activeSearchMatch = (activeSearchMatch + delta + searchMatches.length) % searchMatches.length;
+		renderSearchHighlights(true);
+	}
+
+	function closeModals() {
+		bookOpen = false;
+		jumpOpen = false;
+		keys.clear();
+		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+	}
+
+	function enterLibrary() {
+		startOpen = false;
+		savePlayerName(playerName);
+		jumpToRoom(parseIntSafe(startQ, 0), parseIntSafe(startR, 0));
+		connectRealtime();
+		requestLookLock();
+	}
+
+	function randomStartRoom() {
+		startQ = Math.floor(Math.random() * 20001) - 10000;
+		startR = Math.floor(Math.random() * 20001) - 10000;
+	}
+
+	function openJumpModal() {
+		releaseLookLock();
+		keys.clear();
+		jumpQ = currentRoom.q;
+		jumpR = currentRoom.r;
+		jumpOpen = true;
+	}
+
+	function goJump() {
+		jumpToRoom(parseIntSafe(jumpQ, 0), parseIntSafe(jumpR, 0));
+		closeModals();
+	}
+
+	function previousPage() {
+		currentBookPage = clamp(currentBookPage - 1, 1, PAGES_PER_VOLUME);
+		renderPage();
+	}
+
+	function nextPage() {
+		currentBookPage = clamp(currentBookPage + 1, 1, PAGES_PER_VOLUME);
+		renderPage();
+	}
+
+	async function copyCurrentAddress() {
+		if (!currentBook) return;
+		const text = `${bookAddressString(currentBook, currentBookPage)}\n${currentBook.title}`;
+		try {
+			await navigator.clipboard.writeText(text);
+			showToast('Book address copied.');
+		} catch {
+			showToast(text);
+		}
+	}
+
+	function connectRealtime() {
+		if (websocket && (websocket.readyState === WebSocket.CONNECTING || websocket.readyState === WebSocket.OPEN)) return;
+
+		window.clearTimeout(reconnectTimer);
+		wsStatus = 'connecting';
+		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+		websocket = new WebSocket(`${protocol}//${window.location.host}/babel-ws`);
+
+		websocket.addEventListener('open', () => {
+			wsStatus = 'online';
+			joinRealtimeRoom();
+			sendLocalState(true);
+		});
+
+		websocket.addEventListener('message', (event) => handleRealtimeMessage(event));
+		websocket.addEventListener('close', scheduleReconnect);
+		websocket.addEventListener('error', () => {
+			wsStatus = 'offline';
+			websocket?.close();
+		});
+	}
+
+	function disconnectRealtime() {
+		websocket?.close();
+		websocket = null;
+		wsStatus = 'offline';
+	}
+
+	function scheduleReconnect() {
+		websocket = null;
+		wsStatus = 'offline';
+		clientId = '';
+		clearRemoteUsers();
+		if (destroyed || startOpen) return;
+		window.clearTimeout(reconnectTimer);
+		reconnectTimer = window.setTimeout(connectRealtime, 1200);
+	}
+
+	function joinRealtimeRoom() {
+		clearRemoteUsers();
+		chatMessages = [];
+		lastStatePayload = '';
+		if (wsStatus !== 'online') return;
+		sendRealtime({
+			type: 'join',
+			room: roomKey(currentRoom),
+			name: normalizedPlayerName()
+		});
+	}
+
+	function sendLocalState(force = false) {
+		if (wsStatus !== 'online' || !websocket || websocket.readyState !== WebSocket.OPEN) return;
+		const now = performance.now();
+		if (!force && now - lastStateSentAt < 120) return;
+
+		const payload = {
+			type: 'state',
+			position: {
+				x: roundForWire(camera.position.x),
+				y: roundForWire(camera.position.y),
+				z: roundForWire(camera.position.z)
+			},
+			rotation: {
+				yaw: roundForWire(yaw),
+				pitch: roundForWire(pitch)
+			}
+		};
+		const encoded = JSON.stringify(payload);
+		if (!force && encoded === lastStatePayload) return;
+		lastStatePayload = encoded;
+		lastStateSentAt = now;
+		websocket.send(encoded);
+	}
+
+	function sendRealtime(payload: unknown) {
+		if (!websocket || websocket.readyState !== WebSocket.OPEN) return;
+		websocket.send(JSON.stringify(payload));
+	}
+
+	function handleRealtimeMessage(event: MessageEvent<string>) {
+		let message: ServerMessage;
+		try {
+			message = JSON.parse(event.data) as ServerMessage;
+		} catch {
+			return;
+		}
+
+		if (message.type === 'welcome') {
+			clientId = message.id;
+			clearRemoteUsers();
+			for (const user of message.users) updateRemoteUser(user);
+			chatMessages = message.messages;
+			void tick().then(scrollChatToBottom);
+			return;
+		}
+
+		if (message.type === 'user_joined') {
+			updateRemoteUser(message.user);
+			return;
+		}
+
+		if (message.type === 'user_left') {
+			removeRemoteUser(message.id);
+			return;
+		}
+
+		if (message.type === 'user_state') {
+			updateRemoteUser(message.user);
+			return;
+		}
+
+		if (message.type === 'chat') {
+			chatMessages = [...chatMessages, message.message].slice(-80);
+			void tick().then(scrollChatToBottom);
+		}
+	}
+
+	function updateRemoteUser(user: RemoteUser) {
+		if (user.id === clientId) return;
+		remoteUsersById.set(user.id, user);
+		activeUsers = [...remoteUsersById.values()].sort((a, b) => a.name.localeCompare(b.name));
+
+		let avatar = remoteAvatars.get(user.id);
+		if (!avatar) {
+			avatar = createRemoteAvatar(user);
+			remoteAvatars.set(user.id, avatar);
+		}
+		avatar.target.set(user.position.x, user.position.y, user.position.z);
+		avatar.yaw = user.rotation.yaw;
+		if (avatar.group.position.lengthSq() === 0) avatar.group.position.copy(avatar.target);
+	}
+
+	function createRemoteAvatar(user: RemoteUser): RemoteAvatar {
+		const group = new THREE.Group();
+		const color = new THREE.Color(remoteColor(user.id));
+		const material = new THREE.MeshStandardMaterial({
+			color,
+			roughness: 0.58,
+			metalness: 0.15,
+			emissive: color.clone().multiplyScalar(0.16)
+		});
+		const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x15110d, roughness: 0.7 });
+
+		const body = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.36, 1.08, 18), material);
+		body.position.y = -0.62;
+		body.castShadow = true;
+		group.add(body);
+
+		const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 18, 14), material);
+		head.position.y = 0.02;
+		head.castShadow = true;
+		group.add(head);
+
+		const facing = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.08, 0.1), darkMaterial);
+		facing.position.set(0, 0.04, -0.24);
+		group.add(facing);
+
+		const label = createTextSprite(user.name, 0.42);
+		label.position.y = 0.62;
+		label.userData = { disposeMaterial: true };
+		group.add(label);
+
+		group.userData = { disposeMaterial: true };
+		remoteGroup.add(group);
+		const avatar = {
+			group,
+			target: new THREE.Vector3(user.position.x, user.position.y, user.position.z),
+			yaw: user.rotation.yaw
+		};
+		group.position.copy(avatar.target);
+		group.rotation.y = avatar.yaw;
+		return avatar;
+	}
+
+	function removeRemoteUser(id: string) {
+		remoteUsersById.delete(id);
+		activeUsers = [...remoteUsersById.values()].sort((a, b) => a.name.localeCompare(b.name));
+
+		const avatar = remoteAvatars.get(id);
+		if (!avatar) return;
+		remoteGroup.remove(avatar.group);
+		disposeObject(avatar.group);
+		remoteAvatars.delete(id);
+	}
+
+	function clearRemoteUsers() {
+		for (const avatar of remoteAvatars.values()) {
+			remoteGroup?.remove(avatar.group);
+			disposeObject(avatar.group);
+		}
+		remoteAvatars.clear();
+		remoteUsersById.clear();
+		activeUsers = [];
+	}
+
+	function updateRemoteAvatars() {
+		for (const avatar of remoteAvatars.values()) {
+			avatar.group.position.lerp(avatar.target, 0.28);
+			avatar.group.rotation.y += angleDelta(avatar.group.rotation.y, avatar.yaw) * 0.18;
+		}
+	}
+
+	function sendChat(event: SubmitEvent) {
+		event.preventDefault();
+		const text = chatDraft.trim();
+		if (!text) return;
+		if (wsStatus !== 'online') {
+			showToast('Room chat is offline.');
+			return;
+		}
+		sendRealtime({ type: 'chat', text });
+		chatDraft = '';
+	}
+
+	function scrollChatToBottom() {
+		if (chatLogElement) chatLogElement.scrollTop = chatLogElement.scrollHeight;
+	}
+
+	function normalizedPlayerName() {
+		const trimmed = playerName.trim();
+		if (trimmed) return trimmed.slice(0, 32);
+		playerName = loadPlayerName();
+		return playerName;
+	}
+
+	function remoteColor(id: string) {
+		return REMOTE_COLORS[fnv1a(id) % REMOTE_COLORS.length];
+	}
+
+	function roomKey(room: Room) {
+		return `${room.q},${room.r}`;
+	}
+
+	function roundForWire(value: number) {
+		return Math.round(value * 1000) / 1000;
+	}
+
+	function angleDelta(from: number, to: number) {
+		let delta = (to - from) % (Math.PI * 2);
+		if (delta > Math.PI) delta -= Math.PI * 2;
+		if (delta < -Math.PI) delta += Math.PI * 2;
+		return delta;
+	}
+
+	function animate() {
+		const dt = Math.min(0.05, 1 / 60);
+		const now = performance.now();
+		flameLight.intensity = 4.1 + Math.sin(now * 0.004) * 0.22 + Math.sin(now * 0.011) * 0.08;
+		for (let i = 0; i < candleFlames.length; i++) {
+			const flame = candleFlames[i];
+			const flicker = 1 + Math.sin(now * (0.006 + i * 0.0007)) * 0.08 + Math.sin(now * 0.021) * 0.035;
+			flame.scale.y = 1.6 * flicker;
+			const material = flame.material as THREE.MeshStandardMaterial;
+			material.emissiveIntensity = 2.1 + flicker * 0.55;
+		}
+
+		if (sceneIsActive()) {
+			movePlayer(dt);
+			updateHover();
+			sendLocalState();
+		}
+		updateRemoteAvatars();
+		renderer.render(scene, camera);
+		frameId = requestAnimationFrame(animate);
+	}
+
+	function showToast(message: string) {
+		toastMessage = message;
+		toastVisible = true;
+		window.clearTimeout(toastTimer);
+		toastTimer = window.setTimeout(() => {
+			toastVisible = false;
+		}, 1900);
+	}
+
+	function clamp(value: number, min: number, max: number) {
+		return Math.max(min, Math.min(max, value));
+	}
+
+	function parseIntSafe(value: unknown, fallback = 0) {
+		const number = typeof value === 'number' ? value : Number.parseInt(String(value), 10);
+		return Number.isFinite(number) ? Math.trunc(number) : fallback;
+	}
+
+	function saveLastRoom(room: Room) {
+		try {
+			localStorage.setItem('babel:lastRoom', JSON.stringify(room));
+		} catch {
+			// localStorage can be unavailable in private browsing contexts.
+		}
+	}
+
+	function loadLastRoom(): Room | null {
+		try {
+			return JSON.parse(localStorage.getItem('babel:lastRoom') || 'null') as Room | null;
+		} catch {
+			return null;
+		}
+	}
+
+	function savePlayerName(name: string) {
+		try {
+			localStorage.setItem('babel:playerName', normalizedPlayerName());
+		} catch {
+			// localStorage can be unavailable in private browsing contexts.
+		}
+	}
+
+	function loadPlayerName() {
+		try {
+			const stored = localStorage.getItem('babel:playerName')?.trim();
+			if (stored) return stored.slice(0, 32);
+		} catch {
+			// localStorage can be unavailable in private browsing contexts.
+		}
+		return `Reader ${Math.floor(Math.random() * 9000) + 1000}`;
+	}
+
+	function isTypingTarget(target: EventTarget | null) {
+		return (
+			target instanceof HTMLInputElement ||
+			target instanceof HTMLTextAreaElement ||
+			target instanceof HTMLSelectElement ||
+			(target instanceof HTMLElement && target.isContentEditable)
+		);
+	}
+
+	function disposeMaterial(material: unknown) {
+		if (!material) return;
+		if (Array.isArray(material)) {
+			for (const item of material) disposeMaterial(item);
+			return;
+		}
+		const item = material as THREE.Material & { map?: THREE.Texture };
+		item.map?.dispose?.();
+		item.dispose?.();
+	}
+
+	function disposeObject(object: THREE.Object3D) {
+		object.traverse((node) => {
+			const mesh = node as THREE.Mesh;
+			mesh.geometry?.dispose?.();
+			disposeMaterial(mesh.material);
+		});
+	}
+</script>
+
+<svelte:head>
+	<title>Library of Babel</title>
+</svelte:head>
+
+<div class="library-shell">
+	<div class="scene-host" bind:this={sceneHost}></div>
+
+	{#if startOpen}
+		<div class="start" role="dialog" aria-modal="true" aria-labelledby="start-title">
+			<section class="start-card">
+				<h1 id="start-title">Library<br />of Babel</h1>
+				<p class="subtitle">
+					A deterministic hexagonal library with shared room presence. Pick an entry room, then walk, read,
+					and talk with anyone in the same room.
+				</p>
+				<div class="row start-controls" aria-label="starting room controls">
+					<span class="pill">Start hex room</span>
+					<label>Q <input class="coordinate-input" type="number" bind:value={startQ} step="1" /></label>
+					<label>R <input class="coordinate-input" type="number" bind:value={startR} step="1" /></label>
+					<label
+						>Name
+						<input
+							class="name-input"
+							type="text"
+							bind:value={playerName}
+							maxlength="32"
+							autocomplete="nickname"
+						/></label
+					>
+					<button type="button" onclick={enterLibrary}>Enter Library</button>
+					<button type="button" onclick={randomStartRoom}>Random Hex</button>
+				</div>
+				<div class="start-grid">
+					<div class="info-box">
+						<strong>Explore</strong><br />
+						Move with W A S D or arrow keys. Step through either glowing passage.
+					</div>
+					<div class="info-box">
+						<strong>Read</strong><br />
+						Aim at a book and click. Every page is generated from its address.
+					</div>
+				</div>
+			</section>
+		</div>
+	{/if}
+
+	<div class="hud">
+		<div class="hud-card">
+			<div class="hud-title">Current Hex Room</div>
+			<div class="address">{roomAddressText}</div>
+			<div class="small">{roomHint}</div>
+			<div class="row hud-actions">
+				<button type="button" onclick={openJumpModal}>Enter another hex room</button>
+				<button type="button" onclick={() => jumpToRoom(0, 0)}>Return to 0,0</button>
+			</div>
+		</div>
+	</div>
+
+	<details class="help hud-card">
+		<summary>Controls and rules</summary>
+		<p class="small">
+			Move mouse: look around. W/A/S/D or arrows: move. Shift: faster. Click a book: open volume.
+			Click a passage or walk through it: move to the adjacent hex room.
+		</p>
+	</details>
+
+	<aside class="room-panel hud-card" aria-label="room chat">
+		<div class="room-panel-head">
+			<div>
+				<div class="hud-title">Room {roomKeyText}</div>
+				<div class="small">{connectionLabel} · {activeUsers.length + 1} reader{activeUsers.length === 0 ? '' : 's'}</div>
+			</div>
+			<span class:online={wsStatus === 'online'} class="status-dot" aria-hidden="true"></span>
+		</div>
+		<div class="reader-list" aria-label="readers in this room">
+			<span class="reader-chip self">{normalizedPlayerName()}</span>
+			{#each activeUsers as user (user.id)}
+				<span class="reader-chip">{user.name}</span>
+			{/each}
+		</div>
+		<div class="chat-log" bind:this={chatLogElement} aria-live="polite">
+			{#if chatMessages.length === 0}
+				<div class="empty-chat">No messages in this room.</div>
+			{:else}
+				{#each chatMessages as message (message.id)}
+					<div class:self-message={message.userId === clientId} class="chat-message">
+						<div class="chat-meta">
+							<span>{message.name}</span>
+							<time datetime={new Date(message.time).toISOString()}>
+								{new Date(message.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+							</time>
+						</div>
+						<div>{message.text}</div>
+					</div>
+				{/each}
+			{/if}
+		</div>
+		<form class="chat-form" onsubmit={sendChat}>
+			<input
+				type="text"
+				bind:value={chatDraft}
+				placeholder="Message this room"
+				maxlength="500"
+				autocomplete="off"
+			/>
+			<button type="submit" disabled={!canSendChat}>Send</button>
+		</form>
+	</aside>
+
+	<div class="crosshair" aria-hidden="true"></div>
+	<div class:show={hoverVisible} class="hover-label">{hoverText}</div>
+	<div class:show={toastVisible} class="toast">{toastMessage}</div>
+
+	{#if bookOpen && currentBook}
+		<div class="modal open" role="dialog" aria-modal="true" aria-labelledby="book-title">
+			<div class="modal-card">
+				<div class="modal-head">
+					<div>
+						<div class="hud-title" id="book-title">“{currentBook.title}”</div>
+						<div class="small address">{currentBookAddress}</div>
+					</div>
+					<button type="button" onclick={closeModals}>Close</button>
+				</div>
+				<div class="modal-main" bind:this={bookModalMain}>
+					<div class="row modal-tools">
+						<span class="pill">Wall {currentBook.wall}</span>
+						<span class="pill">Shelf {currentBook.shelf}</span>
+						<span class="pill">Volume {currentBook.volume}</span>
+						<label class="pill"
+							>Page
+							<input
+								class="page-input"
+								type="number"
+								min="1"
+								max={PAGES_PER_VOLUME}
+								value={currentBookPage}
+								oninput={(event) => {
+									currentBookPage = parseIntSafe((event.currentTarget as HTMLInputElement).value, 1);
+									renderPage();
+								}}
+							/></label
+						>
+					</div>
+					<div class="row modal-tools" aria-label="page text search">
+						<label class="pill"
+							>Find
+							<input
+								class="search-input"
+								type="search"
+								placeholder="Text"
+								autocomplete="off"
+								bind:value={searchQuery}
+								oninput={() => {
+									activeSearchMatch = -1;
+									renderSearchHighlights(true);
+								}}
+								onkeydown={(event) => {
+									if (event.key !== 'Enter') return;
+									event.preventDefault();
+									moveSearchMatch(event.shiftKey ? -1 : 1);
+								}}
+							/></label
+						>
+						<button type="button" disabled={searchMatches.length === 0} onclick={() => moveSearchMatch(-1)}>
+							Previous match
+						</button>
+						<button type="button" disabled={searchMatches.length === 0} onclick={() => moveSearchMatch(1)}>
+							Next match
+						</button>
+						<button
+							type="button"
+							disabled={searchQuery.length === 0}
+							onclick={() => {
+								searchQuery = '';
+								activeSearchMatch = -1;
+								renderSearchHighlights();
+							}}>Clear</button
+						>
+						<span class="small search-status">{searchStatus}</span>
+					</div>
+					<pre class="page-text" bind:this={pageTextElement}>{#each pageSegments as segment}{#if segment.hit}<mark class:active={segment.active} class="search-hit">{segment.text}</mark>{:else}{segment.text}{/if}{/each}</pre>
+				</div>
+				<div class="modal-foot">
+					<div class="row">
+						<button type="button" onclick={previousPage}>Previous page</button>
+						<button type="button" onclick={nextPage}>Next page</button>
+						<button type="button" onclick={copyCurrentAddress}>Copy address</button>
+					</div>
+					<span class="small">Alphabet: 22 letters, comma, period, and space.</span>
+				</div>
+			</div>
+		</div>
+	{/if}
+
+	{#if jumpOpen}
+		<div class="modal open" role="dialog" aria-modal="true" aria-labelledby="jump-title">
+			<div class="modal-card jump-card">
+				<div class="modal-head">
+					<div>
+						<div class="hud-title" id="jump-title">Enter a specific hex room</div>
+						<div class="small">Type axial hex coordinates. S is calculated as -Q-R.</div>
+					</div>
+					<button type="button" onclick={closeModals}>Close</button>
+				</div>
+				<div class="modal-main">
+					<div class="row">
+						<label>Q <input class="coordinate-input" type="number" bind:value={jumpQ} step="1" /></label>
+						<label>R <input class="coordinate-input" type="number" bind:value={jumpR} step="1" /></label>
+						<button type="button" onclick={goJump}>Enter</button>
+					</div>
+				</div>
+			</div>
+		</div>
+	{/if}
+</div>
+
+<style>
+	:global(:root) {
+		color-scheme: dark;
+		--bg: #080706;
+		--panel: rgba(16, 13, 10, 0.84);
+		--panel-strong: rgba(28, 22, 15, 0.94);
+		--gold: #d7b46a;
+		--gold-2: #ffdf8c;
+		--ink: #f5ead4;
+		--muted: #b6a78a;
+		--line: rgba(215, 180, 106, 0.28);
+		--teal: #62c6bd;
+		--danger: #ff8b7b;
+	}
+
+	:global(html),
+	:global(body) {
+		margin: 0;
+		height: 100%;
+		overflow: hidden;
+		background: radial-gradient(circle at 50% 30%, #251a10 0%, #0b0805 55%, #020201 100%);
+		font-family:
+			ui-sans-serif,
+			system-ui,
+			-apple-system,
+			BlinkMacSystemFont,
+			'Segoe UI',
+			sans-serif;
+		color: var(--ink);
+	}
+
+	:global(button),
+	:global(input),
+	:global(select) {
+		box-sizing: border-box;
+		font: inherit;
+		border-radius: 8px;
+		border: 1px solid var(--line);
+		background: rgba(255, 255, 255, 0.06);
+		color: var(--ink);
+		padding: 10px 12px;
+		outline: none;
+	}
+
+	:global(button) {
+		cursor: pointer;
+		background: linear-gradient(180deg, rgba(255, 222, 150, 0.19), rgba(120, 83, 32, 0.22));
+		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+	}
+
+	:global(button:hover:not(:disabled)) {
+		border-color: rgba(255, 223, 140, 0.7);
+		color: #fff8e8;
+	}
+
+	:global(button:disabled) {
+		cursor: default;
+		opacity: 0.45;
+		color: var(--muted);
+	}
+
+	.library-shell {
+		position: fixed;
+		inset: 0;
+		overflow: hidden;
+		background: #080706;
+	}
+
+	.scene-host {
+		position: fixed;
+		inset: 0;
+	}
+
+	.scene-host :global(canvas) {
+		display: block;
+	}
+
+	.start {
+		position: fixed;
+		inset: 0;
+		z-index: 20;
+		display: grid;
+		place-items: center;
+		background:
+			radial-gradient(circle at 50% 35%, rgba(126, 89, 36, 0.22), transparent 36%),
+			linear-gradient(180deg, rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.92));
+		backdrop-filter: blur(5px);
+		padding: 16px;
+	}
+
+	.start-card {
+		width: min(760px, calc(100vw - 32px));
+		border: 1px solid var(--line);
+		border-radius: 8px;
+		background: linear-gradient(180deg, rgba(33, 25, 16, 0.94), rgba(12, 10, 8, 0.94));
+		box-shadow:
+			0 30px 120px rgba(0, 0, 0, 0.55),
+			0 0 80px rgba(215, 180, 106, 0.08) inset;
+		padding: 28px;
+	}
+
+	h1 {
+		margin: 0 0 10px;
+		letter-spacing: 0.06em;
+		font-size: 4rem;
+		line-height: 0.92;
+		font-family: Georgia, 'Times New Roman', serif;
+		color: var(--gold-2);
+		text-shadow: 0 0 18px rgba(255, 223, 140, 0.18);
+	}
+
+	.subtitle {
+		margin: 0 0 22px;
+		max-width: 64ch;
+		color: var(--muted);
+		line-height: 1.5;
+	}
+
+	.row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 10px;
+		align-items: center;
+	}
+
+	.start-controls label,
+	.modal-main label {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		color: var(--ink);
+	}
+
+	.coordinate-input {
+		width: 86px;
+		text-align: center;
+	}
+
+	.name-input {
+		width: 150px;
+	}
+
+	.start-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 14px;
+		margin-top: 20px;
+	}
+
+	.info-box {
+		border: 1px solid var(--line);
+		border-radius: 8px;
+		background: rgba(0, 0, 0, 0.18);
+		padding: 14px;
+		color: var(--muted);
+		line-height: 1.45;
+	}
+
+	.hud {
+		position: fixed;
+		left: 14px;
+		top: 14px;
+		z-index: 5;
+		width: min(390px, calc(100vw - 28px));
+		pointer-events: none;
+	}
+
+	.hud-card {
+		pointer-events: auto;
+		border: 1px solid var(--line);
+		border-radius: 8px;
+		background: var(--panel);
+		box-shadow: 0 18px 60px rgba(0, 0, 0, 0.28);
+		backdrop-filter: blur(10px);
+		padding: 12px;
+	}
+
+	.hud-title {
+		color: var(--gold-2);
+		font-weight: 700;
+		letter-spacing: 0.03em;
+	}
+
+	.address {
+		font-family:
+			ui-monospace,
+			SFMono-Regular,
+			Menlo,
+			Monaco,
+			Consolas,
+			monospace;
+		color: #fff4d5;
+	}
+
+	.small {
+		font-size: 0.78rem;
+		color: var(--muted);
+	}
+
+	.hud-actions {
+		margin-top: 10px;
+	}
+
+	.help {
+		position: fixed;
+		right: 14px;
+		top: 14px;
+		width: min(360px, calc(100vw - 28px));
+		z-index: 5;
+	}
+
+	.help summary {
+		cursor: pointer;
+		color: var(--gold-2);
+		user-select: none;
+	}
+
+	.room-panel {
+		position: fixed;
+		right: 14px;
+		bottom: 14px;
+		z-index: 6;
+		width: min(380px, calc(100vw - 28px));
+		max-height: min(510px, calc(100vh - 132px));
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.room-panel-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+	}
+
+	.status-dot {
+		width: 12px;
+		height: 12px;
+		flex: 0 0 auto;
+		border-radius: 999px;
+		background: var(--danger);
+		box-shadow: 0 0 16px rgba(255, 139, 123, 0.38);
+	}
+
+	.status-dot.online {
+		background: var(--teal);
+		box-shadow: 0 0 16px rgba(98, 198, 189, 0.5);
+	}
+
+	.reader-list {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.reader-chip,
+	.pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		border: 1px solid var(--line);
+		border-radius: 999px;
+		padding: 6px 10px;
+		color: var(--muted);
+		background: rgba(255, 255, 255, 0.035);
+		font-size: 0.78rem;
+		min-width: 0;
+	}
+
+	.reader-chip.self {
+		color: #d8fff9;
+		border-color: rgba(98, 198, 189, 0.42);
+	}
+
+	.chat-log {
+		min-height: 116px;
+		max-height: 250px;
+		overflow: auto;
+		padding-right: 2px;
+	}
+
+	.empty-chat {
+		color: var(--muted);
+		font-size: 0.85rem;
+		padding: 8px 0;
+	}
+
+	.chat-message {
+		border-top: 1px solid rgba(215, 180, 106, 0.14);
+		padding: 8px 0;
+		color: #f6edd9;
+		overflow-wrap: anywhere;
+	}
+
+	.chat-message.self-message {
+		color: #d8fff9;
+	}
+
+	.chat-meta {
+		display: flex;
+		justify-content: space-between;
+		gap: 8px;
+		margin-bottom: 3px;
+		color: var(--muted);
+		font-size: 0.74rem;
+	}
+
+	.chat-form {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: 8px;
+	}
+
+	.chat-form input {
+		width: 100%;
+		min-width: 0;
+	}
+
+	.crosshair {
+		position: fixed;
+		left: 50%;
+		top: 50%;
+		z-index: 3;
+		width: 18px;
+		height: 18px;
+		transform: translate(-50%, -50%);
+		pointer-events: none;
+		opacity: 0.85;
+	}
+
+	.crosshair::before,
+	.crosshair::after {
+		content: '';
+		position: absolute;
+		background: rgba(255, 237, 196, 0.86);
+		box-shadow: 0 0 8px rgba(255, 223, 140, 0.38);
+	}
+
+	.crosshair::before {
+		width: 18px;
+		height: 1px;
+		top: 8px;
+		left: 0;
+	}
+
+	.crosshair::after {
+		width: 1px;
+		height: 18px;
+		top: 0;
+		left: 8px;
+	}
+
+	.hover-label {
+		position: fixed;
+		left: 50%;
+		bottom: 72px;
+		z-index: 4;
+		transform: translateX(-50%);
+		pointer-events: none;
+		opacity: 0;
+		transition: opacity 120ms ease;
+		border: 1px solid var(--line);
+		border-radius: 999px;
+		background: rgba(9, 7, 5, 0.78);
+		padding: 8px 12px;
+		color: var(--gold-2);
+		font-size: 0.82rem;
+		box-shadow: 0 18px 60px rgba(0, 0, 0, 0.28);
+		max-width: calc(100vw - 32px);
+		text-align: center;
+	}
+
+	.hover-label.show {
+		opacity: 1;
+	}
+
+	.toast {
+		position: fixed;
+		bottom: 18px;
+		left: 50%;
+		z-index: 30;
+		transform: translateX(-50%);
+		border: 1px solid var(--line);
+		border-radius: 999px;
+		background: var(--panel-strong);
+		padding: 10px 16px;
+		color: var(--ink);
+		opacity: 0;
+		pointer-events: none;
+		transition:
+			opacity 220ms ease,
+			transform 220ms ease;
+		box-shadow: 0 20px 70px rgba(0, 0, 0, 0.36);
+		text-align: center;
+		max-width: calc(100vw - 40px);
+	}
+
+	.toast.show {
+		opacity: 1;
+		transform: translateX(-50%) translateY(-4px);
+	}
+
+	.modal {
+		position: fixed;
+		inset: 0;
+		z-index: 40;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: rgba(0, 0, 0, 0.64);
+		backdrop-filter: blur(5px);
+		padding: 16px;
+	}
+
+	.modal-card {
+		width: min(1040px, calc(100vw - 32px));
+		max-height: min(880px, calc(100vh - 32px));
+		overflow: hidden;
+		display: flex;
+		flex-direction: column;
+		border: 1px solid rgba(255, 223, 140, 0.32);
+		border-radius: 8px;
+		background: linear-gradient(180deg, rgba(31, 24, 16, 0.98), rgba(9, 7, 5, 0.98));
+		box-shadow:
+			0 36px 160px rgba(0, 0, 0, 0.62),
+			0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+	}
+
+	.jump-card {
+		max-width: 520px;
+	}
+
+	.modal-head,
+	.modal-foot {
+		padding: 14px 16px;
+		display: flex;
+		gap: 10px;
+		align-items: center;
+		justify-content: space-between;
+		border-bottom: 1px solid var(--line);
+	}
+
+	.modal-foot {
+		border-bottom: none;
+		border-top: 1px solid var(--line);
+	}
+
+	.modal-main {
+		padding: 16px;
+		overflow: auto;
+		min-height: 0;
+	}
+
+	.modal-tools {
+		margin-bottom: 12px;
+	}
+
+	.page-input {
+		width: 72px;
+		padding: 6px 8px;
+		text-align: center;
+	}
+
+	.search-input {
+		width: min(280px, 42vw);
+		padding: 6px 8px;
+		text-align: left;
+	}
+
+	.search-status {
+		min-width: 72px;
+	}
+
+	.page-text {
+		margin: 0;
+		white-space: pre-wrap;
+		word-break: break-word;
+		font-family:
+			ui-monospace,
+			SFMono-Regular,
+			Menlo,
+			Monaco,
+			Consolas,
+			'Liberation Mono',
+			monospace;
+		font-size: 0.9rem;
+		line-height: 1.55;
+		color: #f6edd9;
+		background:
+			linear-gradient(
+				90deg,
+				rgba(255, 255, 255, 0.035),
+				transparent 18%,
+				transparent 82%,
+				rgba(255, 255, 255, 0.03)
+			),
+			rgba(255, 245, 210, 0.045);
+		border: 1px solid rgba(255, 223, 140, 0.16);
+		border-radius: 8px;
+		padding: 16px;
+	}
+
+	.search-hit {
+		background: rgba(255, 223, 140, 0.62);
+		color: #231408;
+		border-radius: 3px;
+		padding: 0 1px;
+	}
+
+	.search-hit.active {
+		background: var(--danger);
+		color: #1d0804;
+		box-shadow: 0 0 0 1px rgba(255, 245, 210, 0.5);
+	}
+
+	@media (max-width: 820px) {
+		h1 {
+			font-size: 2.75rem;
+		}
+
+		.start-grid {
+			grid-template-columns: 1fr;
+		}
+
+		.help {
+			display: none;
+		}
+
+		.room-panel {
+			left: 14px;
+			right: 14px;
+			width: auto;
+			max-height: 270px;
+		}
+
+		.chat-log {
+			max-height: 118px;
+		}
+
+		.modal-head,
+		.modal-foot {
+			align-items: flex-start;
+			flex-direction: column;
+		}
+	}
+</style>
