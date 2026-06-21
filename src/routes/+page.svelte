@@ -68,6 +68,7 @@
 		id: string;
 		name: string;
 		room: string | null;
+		lastSeen: number;
 		position: {
 			x: number;
 			y: number;
@@ -93,18 +94,15 @@
 		time: number;
 	};
 
-	type ServerMessage =
-		| {
-				type: 'welcome';
-				id: string;
-				room: string;
-				users: RemoteUser[];
-				messages: ChatMessage[];
-		  }
-		| { type: 'user_joined'; user: RemoteUser }
-		| { type: 'user_left'; id: string }
-		| { type: 'user_state'; user: RemoteUser }
-		| { type: 'chat'; message: ChatMessage };
+	type GunRecord = Record<string, unknown> | null;
+
+	type GunRef = {
+		get(key: string): GunRef;
+		map(): GunRef;
+		on(callback: (data: GunRecord, key: string) => void): GunRef;
+		off(): void;
+		put(data: GunRecord): GunRef;
+	};
 
 	const axialDirections = [
 		{ q: 1, r: 0, name: '+Q' },
@@ -142,7 +140,7 @@
 	let hoverVisible = $state(false);
 	let toastMessage = $state('');
 	let toastVisible = $state(false);
-	let wsStatus = $state<'offline' | 'connecting' | 'online'>('offline');
+	let realtimeStatus = $state<'offline' | 'connecting' | 'online'>('offline');
 	let activeUsers = $state<RemoteUser[]>([]);
 	let chatMessages = $state<ChatMessage[]>([]);
 	let chatDraft = $state('');
@@ -154,10 +152,14 @@
 		currentBook ? bookAddressString(currentBook, currentBookPage) : ''
 	);
 	let roomKeyText = $derived(roomKey(currentRoom));
-	let canSendChat = $derived(wsStatus === 'online' && chatDraft.trim().length > 0);
+	let canSendChat = $derived(realtimeStatus === 'online' && chatDraft.trim().length > 0);
 	let displayPlayerName = $derived(normalizedPlayerName());
 	let connectionLabel = $derived(
-		wsStatus === 'online' ? 'Live' : wsStatus === 'connecting' ? 'Connecting' : 'Offline'
+		realtimeStatus === 'online'
+			? 'Live'
+			: realtimeStatus === 'connecting'
+				? 'Connecting'
+				: 'Offline'
 	);
 
 	let scene!: THREE.Scene;
@@ -208,12 +210,16 @@
 	let pitch = 0;
 	let frameId = 0;
 	let toastTimer = 0;
-	let websocket: WebSocket | null = null;
 	let clientId = $state('');
-	let reconnectTimer = 0;
+	let gun: GunRef | null = null;
+	let currentUserRef: GunRef | null = null;
+	let currentUsersMapRef: GunRef | null = null;
+	let currentMessagesMapRef: GunRef | null = null;
+	let currentGunRoomKey = '';
 	let destroyed = false;
 	let lastStateSentAt = 0;
 	let lastStatePayload = '';
+	let lastPresencePrunedAt = 0;
 
 	onMount(() => {
 		playerName = loadPlayerName();
@@ -239,7 +245,6 @@
 	onDestroy(() => {
 		destroyed = true;
 		window.clearTimeout(toastTimer);
-		window.clearTimeout(reconnectTimer);
 		cancelAnimationFrame(frameId);
 		disconnectRealtime();
 		releaseLookLock();
@@ -1319,67 +1324,73 @@
 		}
 	}
 
-	function connectRealtime() {
-		if (
-			websocket &&
-			(websocket.readyState === WebSocket.CONNECTING || websocket.readyState === WebSocket.OPEN)
-		)
-			return;
+	async function connectRealtime() {
+		if (gun || realtimeStatus === 'connecting') return;
 
-		window.clearTimeout(reconnectTimer);
-		wsStatus = 'connecting';
-		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-		websocket = new WebSocket(`${protocol}//${window.location.host}/babel-ws`);
+		realtimeStatus = 'connecting';
+		clientId = clientId || makeClientId();
 
-		websocket.addEventListener('open', () => {
-			wsStatus = 'online';
+		try {
+			const module = (await import('gun/gun')) as unknown as {
+				default: (options?: unknown) => GunRef;
+			};
+			gun = module.default({
+				peers: [`${window.location.origin}/gun`],
+				localStorage: true
+			});
+			realtimeStatus = 'online';
 			joinRealtimeRoom();
 			sendLocalState(true);
-		});
-
-		websocket.addEventListener('message', (event) => handleRealtimeMessage(event));
-		websocket.addEventListener('close', scheduleReconnect);
-		websocket.addEventListener('error', () => {
-			wsStatus = 'offline';
-			websocket?.close();
-		});
+		} catch {
+			realtimeStatus = 'offline';
+			showToast('Gun realtime is offline.');
+		}
 	}
 
 	function disconnectRealtime() {
-		websocket?.close();
-		websocket = null;
-		wsStatus = 'offline';
-	}
-
-	function scheduleReconnect() {
-		websocket = null;
-		wsStatus = 'offline';
-		clientId = '';
-		clearRemoteUsers();
-		if (destroyed || startOpen) return;
-		window.clearTimeout(reconnectTimer);
-		reconnectTimer = window.setTimeout(connectRealtime, 1200);
+		leaveRealtimeRoom();
+		gun = null;
+		realtimeStatus = 'offline';
 	}
 
 	function joinRealtimeRoom() {
+		if (!gun || realtimeStatus !== 'online') return;
+
+		leaveRealtimeRoom();
 		clearRemoteUsers();
 		chatMessages = [];
+		currentGunRoomKey = roomKey(currentRoom);
 		lastStatePayload = '';
-		if (wsStatus !== 'online') return;
-		sendRealtime({
-			type: 'join',
-			room: roomKey(currentRoom),
-			name: normalizedPlayerName()
-		});
+
+		const roomRef = gun.get('library-of-babel').get('rooms').get(currentGunRoomKey);
+		currentUserRef = roomRef.get('users').get(clientId);
+		currentUsersMapRef = roomRef.get('users').map();
+		currentMessagesMapRef = roomRef.get('messages').map();
+
+		currentUsersMapRef.on(handleGunUser);
+		currentMessagesMapRef.on(handleGunMessage);
+		sendLocalState(true);
+	}
+
+	function leaveRealtimeRoom() {
+		if (currentUserRef) currentUserRef.put(null);
+		currentUsersMapRef?.off();
+		currentMessagesMapRef?.off();
+		currentUserRef = null;
+		currentUsersMapRef = null;
+		currentMessagesMapRef = null;
+		currentGunRoomKey = '';
 	}
 
 	function sendLocalState(force = false) {
-		if (wsStatus !== 'online' || !websocket || websocket.readyState !== WebSocket.OPEN) return;
+		if (realtimeStatus !== 'online' || !currentUserRef) return;
 		const now = performance.now();
 		if (!force && now - lastStateSentAt < 120) return;
 
 		const payload = {
-			type: 'state',
+			id: clientId,
+			name: normalizedPlayerName(),
+			room: currentGunRoomKey,
 			position: {
 				x: roundForWire(camera.position.x),
 				y: roundForWire(camera.position.y),
@@ -1391,53 +1402,72 @@
 			}
 		};
 		const encoded = JSON.stringify(payload);
-		if (!force && encoded === lastStatePayload) return;
+		if (!force && encoded === lastStatePayload && now - lastStateSentAt < 3000) return;
 		lastStatePayload = encoded;
 		lastStateSentAt = now;
-		websocket.send(encoded);
+		currentUserRef.put({ ...payload, lastSeen: Date.now() });
 	}
 
-	function sendRealtime(payload: unknown) {
-		if (!websocket || websocket.readyState !== WebSocket.OPEN) return;
-		websocket.send(JSON.stringify(payload));
+	function handleGunUser(data: GunRecord, key: string) {
+		if (!data) {
+			removeRemoteUser(key);
+			return;
+		}
+
+		const user = parseGunUser(data, key);
+		if (!user || user.id === clientId || user.room !== currentGunRoomKey) {
+			removeRemoteUser(key);
+			return;
+		}
+
+		updateRemoteUser(user);
 	}
 
-	function handleRealtimeMessage(event: MessageEvent<string>) {
-		let message: ServerMessage;
-		try {
-			message = JSON.parse(event.data) as ServerMessage;
-		} catch {
-			return;
-		}
+	function handleGunMessage(data: GunRecord, key: string) {
+		const message = parseGunMessage(data, key);
+		if (!message) return;
 
-		if (message.type === 'welcome') {
-			clientId = message.id;
-			clearRemoteUsers();
-			for (const user of message.users) updateRemoteUser(user);
-			chatMessages = message.messages;
-			void tick().then(scrollChatToBottom);
-			return;
-		}
+		const nextMessages = new Map(chatMessages.map((item) => [item.id, item]));
+		nextMessages.set(message.id, message);
+		chatMessages = [...nextMessages.values()].sort((a, b) => a.time - b.time).slice(-80);
+		void tick().then(scrollChatToBottom);
+	}
 
-		if (message.type === 'user_joined') {
-			updateRemoteUser(message.user);
-			return;
-		}
+	function parseGunUser(data: GunRecord, key: string): RemoteUser | null {
+		if (!isRecord(data)) return null;
+		const position = isRecord(data.position) ? data.position : {};
+		const rotation = isRecord(data.rotation) ? data.rotation : {};
+		const lastSeen = numberValue(data.lastSeen, 0);
 
-		if (message.type === 'user_left') {
-			removeRemoteUser(message.id);
-			return;
-		}
+		return {
+			id: stringValue(data.id, key),
+			name: stringValue(data.name, 'Reader').slice(0, 32),
+			room: stringValue(data.room, ''),
+			lastSeen,
+			position: {
+				x: numberValue(position.x, 0),
+				y: numberValue(position.y, 1.65),
+				z: numberValue(position.z, 0)
+			},
+			rotation: {
+				yaw: numberValue(rotation.yaw, 0),
+				pitch: numberValue(rotation.pitch, 0)
+			}
+		};
+	}
 
-		if (message.type === 'user_state') {
-			updateRemoteUser(message.user);
-			return;
-		}
+	function parseGunMessage(data: GunRecord, key: string): ChatMessage | null {
+		if (!isRecord(data)) return null;
+		const text = stringValue(data.text, '').trim();
+		if (!text) return null;
 
-		if (message.type === 'chat') {
-			chatMessages = [...chatMessages, message.message].slice(-80);
-			void tick().then(scrollChatToBottom);
-		}
+		return {
+			id: stringValue(data.id, key),
+			userId: stringValue(data.userId, ''),
+			name: stringValue(data.name, 'Reader').slice(0, 32),
+			text: text.slice(0, 500),
+			time: numberValue(data.time, Date.now())
+		};
 	}
 
 	function updateRemoteUser(user: RemoteUser) {
@@ -1525,15 +1555,38 @@
 		}
 	}
 
+	function pruneStalePresence() {
+		const now = Date.now();
+		if (now - lastPresencePrunedAt < 1000) return;
+		lastPresencePrunedAt = now;
+
+		for (const user of remoteUsersById.values()) {
+			if (now - user.lastSeen > 12000) removeRemoteUser(user.id);
+		}
+	}
+
 	function sendChat(event: SubmitEvent) {
 		event.preventDefault();
 		const text = chatDraft.trim();
 		if (!text) return;
-		if (wsStatus !== 'online') {
+		if (realtimeStatus !== 'online' || !gun || !currentGunRoomKey) {
 			showToast('Room chat is offline.');
 			return;
 		}
-		sendRealtime({ type: 'chat', text });
+		const id = makeClientId();
+		gun
+			.get('library-of-babel')
+			.get('rooms')
+			.get(currentGunRoomKey)
+			.get('messages')
+			.get(id)
+			.put({
+				id,
+				userId: clientId,
+				name: normalizedPlayerName(),
+				text: text.replace(/\s+/g, ' ').slice(0, 500),
+				time: Date.now()
+			});
 		chatDraft = '';
 	}
 
@@ -1555,8 +1608,25 @@
 		return `${room.q},${room.r}`;
 	}
 
+	function makeClientId() {
+		if (crypto.randomUUID) return crypto.randomUUID();
+		return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+	}
+
 	function roundForWire(value: number) {
 		return Math.round(value * 1000) / 1000;
+	}
+
+	function stringValue(value: unknown, fallback: string) {
+		return typeof value === 'string' ? value : fallback;
+	}
+
+	function numberValue(value: unknown, fallback: number) {
+		return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+	}
+
+	function isRecord(value: unknown): value is Record<string, unknown> {
+		return typeof value === 'object' && value !== null;
 	}
 
 	function angleDelta(from: number, to: number) {
@@ -1585,6 +1655,7 @@
 			sendLocalState();
 		}
 		updateRemoteAvatars();
+		pruneStalePresence();
 		renderer.render(scene, camera);
 		frameId = requestAnimationFrame(animate);
 	}
@@ -1750,7 +1821,7 @@
 					{connectionLabel} · {activeUsers.length + 1} reader{activeUsers.length === 0 ? '' : 's'}
 				</div>
 			</div>
-			<span class:online={wsStatus === 'online'} class="status-dot" aria-hidden="true"></span>
+			<span class:online={realtimeStatus === 'online'} class="status-dot" aria-hidden="true"></span>
 		</div>
 		<div class="reader-list" aria-label="readers in this room">
 			<span class="reader-chip self">{displayPlayerName}</span>

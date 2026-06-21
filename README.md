@@ -2,7 +2,7 @@
 
 A SvelteKit and Three.js exploration of a deterministic hexagonal library.
 
-Walk between generated rooms, open volumes, search pages, and share a room with other connected readers through a lightweight websocket channel.
+Walk between generated rooms, open volumes, search pages, and share a room with other connected readers through Gun-powered presence and chat.
 
 ## Run
 
@@ -25,4 +25,4 @@ bun run preview
 
 - Rooms use axial hex coordinates: `q`, `r`, and calculated `s`.
 - Book text is generated from room, wall, shelf, volume, and page address.
-- Room presence and chat are served by the local Vite websocket plugin at `/babel-ws`.
+- Room presence and chat sync through Gun, with a local relay mounted on the Vite server at `/gun`.
