@@ -155,6 +155,7 @@
 	);
 	let roomKeyText = $derived(roomKey(currentRoom));
 	let canSendChat = $derived(wsStatus === 'online' && chatDraft.trim().length > 0);
+	let displayPlayerName = $derived(normalizedPlayerName());
 	let connectionLabel = $derived(
 		wsStatus === 'online' ? 'Live' : wsStatus === 'connecting' ? 'Connecting' : 'Offline'
 	);
@@ -1543,8 +1544,7 @@
 	function normalizedPlayerName() {
 		const trimmed = playerName.trim();
 		if (trimmed) return trimmed.slice(0, 32);
-		playerName = loadPlayerName();
-		return playerName;
+		return 'Reader';
 	}
 
 	function remoteColor(id: string) {
@@ -1753,7 +1753,7 @@
 			<span class:online={wsStatus === 'online'} class="status-dot" aria-hidden="true"></span>
 		</div>
 		<div class="reader-list" aria-label="readers in this room">
-			<span class="reader-chip self">{normalizedPlayerName()}</span>
+			<span class="reader-chip self">{displayPlayerName}</span>
 			{#each activeUsers as user (user.id)}
 				<span class="reader-chip">{user.name}</span>
 			{/each}
