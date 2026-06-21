@@ -1389,15 +1389,11 @@
 			id: clientId,
 			name: normalizedPlayerName(),
 			room: currentGunRoomKey,
-			position: {
-				x: roundForWire(camera.position.x),
-				y: roundForWire(camera.position.y),
-				z: roundForWire(camera.position.z)
-			},
-			rotation: {
-				yaw: roundForWire(yaw),
-				pitch: roundForWire(pitch)
-			}
+			x: roundForWire(camera.position.x),
+			y: roundForWire(camera.position.y),
+			z: roundForWire(camera.position.z),
+			yaw: roundForWire(yaw),
+			pitch: roundForWire(pitch)
 		};
 		const encoded = JSON.stringify(payload);
 		if (!force && encoded === lastStatePayload && now - lastStateSentAt < 3000) return;
@@ -1443,13 +1439,13 @@
 			room: stringValue(data.room, ''),
 			lastSeen,
 			position: {
-				x: numberValue(position.x, 0),
-				y: numberValue(position.y, 1.65),
-				z: numberValue(position.z, 0)
+				x: numberValue(data.x, numberValue(position.x, 0)),
+				y: numberValue(data.y, numberValue(position.y, 1.65)),
+				z: numberValue(data.z, numberValue(position.z, 0))
 			},
 			rotation: {
-				yaw: numberValue(rotation.yaw, 0),
-				pitch: numberValue(rotation.pitch, 0)
+				yaw: numberValue(data.yaw, numberValue(rotation.yaw, 0)),
+				pitch: numberValue(data.pitch, numberValue(rotation.pitch, 0))
 			}
 		};
 	}
