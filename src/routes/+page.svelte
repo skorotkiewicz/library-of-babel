@@ -216,7 +216,6 @@
 	let currentUsersMapRef: GunRef | null = null;
 	let currentMessagesMapRef: GunRef | null = null;
 	let currentGunRoomKey = '';
-	let destroyed = false;
 	let lastStateSentAt = 0;
 	let lastStatePayload = '';
 	let lastPresencePrunedAt = 0;
@@ -243,7 +242,6 @@
 	});
 
 	onDestroy(() => {
-		destroyed = true;
 		window.clearTimeout(toastTimer);
 		cancelAnimationFrame(frameId);
 		disconnectRealtime();
@@ -1427,9 +1425,9 @@
 		const message = parseGunMessage(data, key);
 		if (!message) return;
 
-		const nextMessages = new Map(chatMessages.map((item) => [item.id, item]));
-		nextMessages.set(message.id, message);
-		chatMessages = [...nextMessages.values()].sort((a, b) => a.time - b.time).slice(-80);
+		chatMessages = [...chatMessages.filter((item) => item.id !== message.id), message]
+			.sort((a, b) => a.time - b.time)
+			.slice(-80);
 		void tick().then(scrollChatToBottom);
 	}
 
