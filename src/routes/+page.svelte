@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import * as THREE from 'three';
 
 	const HEX_R = 11.4;
@@ -146,8 +147,12 @@
 	let chatMessages = $state<ChatMessage[]>([]);
 	let chatDraft = $state('');
 
-	let roomAddressText = $derived(`Q ${currentRoom.q} · R ${currentRoom.r} · S ${-currentRoom.q - currentRoom.r}`);
-	let currentBookAddress = $derived(currentBook ? bookAddressString(currentBook, currentBookPage) : '');
+	let roomAddressText = $derived(
+		`Q ${currentRoom.q} · R ${currentRoom.r} · S ${-currentRoom.q - currentRoom.r}`
+	);
+	let currentBookAddress = $derived(
+		currentBook ? bookAddressString(currentBook, currentBookPage) : ''
+	);
 	let roomKeyText = $derived(roomKey(currentRoom));
 	let canSendChat = $derived(wsStatus === 'online' && chatDraft.trim().length > 0);
 	let connectionLabel = $derived(
@@ -193,9 +198,9 @@
 	const portals: THREE.Mesh[] = [];
 	const hoverables: Hoverable[] = [];
 	const candleFlames: THREE.Mesh[] = [];
-	const keys = new Set<string>();
-	const remoteUsersById = new Map<string, RemoteUser>();
-	const remoteAvatars = new Map<string, RemoteAvatar>();
+	const keys = new SvelteSet<string>();
+	const remoteUsersById = new SvelteMap<string, RemoteUser>();
+	const remoteAvatars = new SvelteMap<string, RemoteAvatar>();
 
 	let hovered: Hoverable | null = null;
 	let yaw = Math.PI;
@@ -284,6 +289,7 @@
 		renderer.toneMappingExposure = 1.35;
 		renderer.shadowMap.enabled = true;
 		renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+		// eslint-disable-next-line svelte/no-dom-manipulating
 		sceneHost?.appendChild(renderer.domElement);
 
 		roomGroup = new THREE.Group();
@@ -622,8 +628,16 @@
 		return BOOK_SIDES.indexOf(side) + 1;
 	}
 
-	function putBox(mesh: THREE.Object3D, center: THREE.Vector3, dir: THREE.Vector3, y: number, inwardOffset = 0) {
-		mesh.position.copy(center).addScaledVector(center.clone().normalize().multiplyScalar(-1), inwardOffset);
+	function putBox(
+		mesh: THREE.Object3D,
+		center: THREE.Vector3,
+		dir: THREE.Vector3,
+		y: number,
+		inwardOffset = 0
+	) {
+		mesh.position
+			.copy(center)
+			.addScaledVector(center.clone().normalize().multiplyScalar(-1), inwardOffset);
 		mesh.position.y = y;
 		orientAlong(mesh, dir);
 	}
@@ -634,12 +648,18 @@
 		roomHint = 'Address is deterministic: each book regenerates the same pages.';
 		saveLastRoom(currentRoom);
 
-		const floor = new THREE.Mesh(new THREE.CylinderGeometry(HEX_R, HEX_R, 0.16, 6, 1, false, Math.PI / 6), matFloor);
+		const floor = new THREE.Mesh(
+			new THREE.CylinderGeometry(HEX_R, HEX_R, 0.16, 6, 1, false, Math.PI / 6),
+			matFloor
+		);
 		floor.position.y = -0.08;
 		floor.receiveShadow = true;
 		roomGroup.add(floor);
 
-		const ceiling = new THREE.Mesh(new THREE.CylinderGeometry(HEX_R, HEX_R, 0.12, 6, 1, false, Math.PI / 6), matCeil);
+		const ceiling = new THREE.Mesh(
+			new THREE.CylinderGeometry(HEX_R, HEX_R, 0.12, 6, 1, false, Math.PI / 6),
+			matCeil
+		);
 		ceiling.position.y = WALL_HEIGHT + 0.06;
 		roomGroup.add(ceiling);
 
@@ -722,8 +742,12 @@
 
 	function buildPassage(info: (typeof sides)[number], index: number) {
 		const halfRest = (info.len - DOOR_WIDTH) / 2;
-		const leftCenter = info.center.clone().addScaledVector(info.dir, -(DOOR_WIDTH / 2 + halfRest / 2));
-		const rightCenter = info.center.clone().addScaledVector(info.dir, DOOR_WIDTH / 2 + halfRest / 2);
+		const leftCenter = info.center
+			.clone()
+			.addScaledVector(info.dir, -(DOOR_WIDTH / 2 + halfRest / 2));
+		const rightCenter = info.center
+			.clone()
+			.addScaledVector(info.dir, DOOR_WIDTH / 2 + halfRest / 2);
 
 		for (const center of [leftCenter, rightCenter]) {
 			const panel = new THREE.Mesh(wallGeometry, matWall);
@@ -754,7 +778,7 @@
 		putBox(topTrim, info.center.clone(), info.dir, WALL_HEIGHT - 0.12, 0.2);
 		roomGroup.add(topTrim);
 
-		const portal = new THREE.Mesh(portalGeometry, matPortal) as Hoverable;
+		const portal = new THREE.Mesh(portalGeometry, matPortal) as unknown as Hoverable;
 		portal.position.copy(info.center).addScaledVector(info.inward, 0.07);
 		portal.position.y = 1.72;
 		portal.rotation.y = -Math.atan2(info.normal.x, info.normal.z);
@@ -772,7 +796,10 @@
 
 	function buildSconce(info: (typeof sides)[number], along: number, y: number) {
 		const sconce = new THREE.Group();
-		sconce.position.copy(info.center).addScaledVector(info.dir, along).addScaledVector(info.inward, 0.04);
+		sconce.position
+			.copy(info.center)
+			.addScaledVector(info.dir, along)
+			.addScaledVector(info.inward, 0.04);
 		sconce.rotation.y = -Math.atan2(info.dir.z, info.dir.x);
 
 		const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.08, 0.24), matTrim);
@@ -831,7 +858,11 @@
 			roomGroup.add(shelfMesh);
 
 			for (let volume = 1; volume <= VOLUMES_PER_SHELF; volume++) {
-				const u = THREE.MathUtils.lerp(-info.len * 0.43, info.len * 0.43, (volume - 0.5) / VOLUMES_PER_SHELF);
+				const u = THREE.MathUtils.lerp(
+					-info.len * 0.43,
+					info.len * 0.43,
+					(volume - 0.5) / VOLUMES_PER_SHELF
+				);
 				const seed = fnv1a(`${q},${r},${index},${shelf},${volume}`);
 				const width = 0.2 + ((seed >>> 3) % 8) * 0.01;
 				const height = 0.52 + ((seed >>> 9) % 12) * 0.014;
@@ -844,9 +875,12 @@
 					metalness: 0.08
 				});
 				const faces = [matPaperEdge, matPaperEdge, matPaperEdge, matPaperEdge, spineMat, spineMat];
-				const book = new THREE.Mesh(bookGeometry, faces) as Hoverable;
+				const book = new THREE.Mesh(bookGeometry, faces) as unknown as Hoverable;
 				book.scale.set(width / 0.42, height / 0.68, depth / 0.3);
-				const bookCenter = info.center.clone().addScaledVector(info.dir, u).addScaledVector(info.inward, 0.76);
+				const bookCenter = info.center
+					.clone()
+					.addScaledVector(info.dir, u)
+					.addScaledVector(info.inward, 0.76);
 				book.position.copy(bookCenter);
 				book.position.y = y + height * 0.43;
 				orientAlong(book, info.dir);
@@ -898,13 +932,24 @@
 
 		const texture = new THREE.CanvasTexture(canvas);
 		texture.anisotropy = 4;
-		const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false });
+		const material = new THREE.SpriteMaterial({
+			map: texture,
+			transparent: true,
+			depthWrite: false
+		});
 		const sprite = new THREE.Sprite(material);
 		sprite.scale.set(4.4 * size, 1.1 * size, 1);
 		return sprite;
 	}
 
-	function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number) {
+	function roundRect(
+		ctx: CanvasRenderingContext2D,
+		x: number,
+		y: number,
+		width: number,
+		height: number,
+		radius: number
+	) {
 		ctx.beginPath();
 		ctx.moveTo(x + radius, y);
 		ctx.arcTo(x + width, y, x + width, y + height, radius);
@@ -917,18 +962,20 @@
 	function clearRoom() {
 		for (const book of books) disposeMaterial((book.userData as BookData).spineMat);
 		candleFlames.length = 0;
+		const reusableGeometries: THREE.BufferGeometry[] = [
+			bookGeometry,
+			shelfGeometry,
+			wallGeometry,
+			trimGeometry,
+			portalGeometry
+		];
 
 		while (roomGroup?.children.length) {
 			const object = roomGroup.children[roomGroup.children.length - 1];
 			roomGroup.remove(object);
 			object.traverse((node) => {
 				const mesh = node as THREE.Mesh;
-				if (
-					mesh.geometry &&
-					![bookGeometry, shelfGeometry, wallGeometry, trimGeometry, portalGeometry].includes(
-						mesh.geometry as THREE.BufferGeometry
-					)
-				) {
+				if (mesh.geometry && !reusableGeometries.includes(mesh.geometry)) {
 					mesh.geometry.dispose();
 				}
 				if (node.userData.disposeMaterial) disposeMaterial((mesh as THREE.Mesh).material);
@@ -953,7 +1000,12 @@
 	}
 
 	function requestLookLock() {
-		if (!sceneIsActive() || document.pointerLockElement === renderer.domElement || !renderer.domElement.requestPointerLock) return;
+		if (
+			!sceneIsActive() ||
+			document.pointerLockElement === renderer.domElement ||
+			!renderer.domElement.requestPointerLock
+		)
+			return;
 		const lock = renderer.domElement.requestPointerLock();
 		if (lock?.catch) lock.catch(() => undefined);
 	}
@@ -1074,7 +1126,9 @@
 
 	function updateHover() {
 		raycaster.setFromCamera(pointerCenter, camera);
-		const hits = raycaster.intersectObjects(hoverables, false).filter((hit) => !hit.object.userData.noRay);
+		const hits = raycaster
+			.intersectObjects(hoverables, false)
+			.filter((hit) => !hit.object.userData.noRay);
 		const hit = (hits[0]?.object as Hoverable | undefined) ?? null;
 
 		if (hovered && hovered !== hit) {
@@ -1163,7 +1217,8 @@
 		const segments: TextSegment[] = [];
 		let cursor = 0;
 		for (const [index, match] of searchMatches.entries()) {
-			if (match.start > cursor) segments.push({ text: currentPageText.slice(cursor, match.start), hit: false });
+			if (match.start > cursor)
+				segments.push({ text: currentPageText.slice(cursor, match.start), hit: false });
 			segments.push({
 				text: currentPageText.slice(match.start, match.end),
 				hit: true,
@@ -1264,7 +1319,11 @@
 	}
 
 	function connectRealtime() {
-		if (websocket && (websocket.readyState === WebSocket.CONNECTING || websocket.readyState === WebSocket.OPEN)) return;
+		if (
+			websocket &&
+			(websocket.readyState === WebSocket.CONNECTING || websocket.readyState === WebSocket.OPEN)
+		)
+			return;
 
 		window.clearTimeout(reconnectTimer);
 		wsStatus = 'connecting';
@@ -1513,7 +1572,8 @@
 		flameLight.intensity = 4.1 + Math.sin(now * 0.004) * 0.22 + Math.sin(now * 0.011) * 0.08;
 		for (let i = 0; i < candleFlames.length; i++) {
 			const flame = candleFlames[i];
-			const flicker = 1 + Math.sin(now * (0.006 + i * 0.0007)) * 0.08 + Math.sin(now * 0.021) * 0.035;
+			const flicker =
+				1 + Math.sin(now * (0.006 + i * 0.0007)) * 0.08 + Math.sin(now * 0.021) * 0.035;
 			flame.scale.y = 1.6 * flicker;
 			const material = flame.material as THREE.MeshStandardMaterial;
 			material.emissiveIntensity = 2.1 + flicker * 0.55;
@@ -1565,7 +1625,9 @@
 
 	function savePlayerName(name: string) {
 		try {
-			localStorage.setItem('babel:playerName', normalizedPlayerName());
+			const savedName = name.trim().slice(0, 32) || loadPlayerName();
+			playerName = savedName;
+			localStorage.setItem('babel:playerName', savedName);
 		} catch {
 			// localStorage can be unavailable in private browsing contexts.
 		}
@@ -1622,13 +1684,17 @@
 			<section class="start-card">
 				<h1 id="start-title">Library<br />of Babel</h1>
 				<p class="subtitle">
-					A deterministic hexagonal library with shared room presence. Pick an entry room, then walk, read,
-					and talk with anyone in the same room.
+					A deterministic hexagonal library with shared room presence. Pick an entry room, then
+					walk, read, and talk with anyone in the same room.
 				</p>
 				<div class="row start-controls" aria-label="starting room controls">
 					<span class="pill">Start hex room</span>
-					<label>Q <input class="coordinate-input" type="number" bind:value={startQ} step="1" /></label>
-					<label>R <input class="coordinate-input" type="number" bind:value={startR} step="1" /></label>
+					<label
+						>Q <input class="coordinate-input" type="number" bind:value={startQ} step="1" /></label
+					>
+					<label
+						>R <input class="coordinate-input" type="number" bind:value={startR} step="1" /></label
+					>
 					<label
 						>Name
 						<input
@@ -1680,7 +1746,9 @@
 		<div class="room-panel-head">
 			<div>
 				<div class="hud-title">Room {roomKeyText}</div>
-				<div class="small">{connectionLabel} · {activeUsers.length + 1} reader{activeUsers.length === 0 ? '' : 's'}</div>
+				<div class="small">
+					{connectionLabel} · {activeUsers.length + 1} reader{activeUsers.length === 0 ? '' : 's'}
+				</div>
 			</div>
 			<span class:online={wsStatus === 'online'} class="status-dot" aria-hidden="true"></span>
 		</div>
@@ -1699,7 +1767,10 @@
 						<div class="chat-meta">
 							<span>{message.name}</span>
 							<time datetime={new Date(message.time).toISOString()}>
-								{new Date(message.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+								{new Date(message.time).toLocaleTimeString([], {
+									hour: '2-digit',
+									minute: '2-digit'
+								})}
 							</time>
 						</div>
 						<div>{message.text}</div>
@@ -1747,7 +1818,10 @@
 								max={PAGES_PER_VOLUME}
 								value={currentBookPage}
 								oninput={(event) => {
-									currentBookPage = parseIntSafe((event.currentTarget as HTMLInputElement).value, 1);
+									currentBookPage = parseIntSafe(
+										(event.currentTarget as HTMLInputElement).value,
+										1
+									);
 									renderPage();
 								}}
 							/></label
@@ -1773,10 +1847,18 @@
 								}}
 							/></label
 						>
-						<button type="button" disabled={searchMatches.length === 0} onclick={() => moveSearchMatch(-1)}>
+						<button
+							type="button"
+							disabled={searchMatches.length === 0}
+							onclick={() => moveSearchMatch(-1)}
+						>
 							Previous match
 						</button>
-						<button type="button" disabled={searchMatches.length === 0} onclick={() => moveSearchMatch(1)}>
+						<button
+							type="button"
+							disabled={searchMatches.length === 0}
+							onclick={() => moveSearchMatch(1)}
+						>
 							Next match
 						</button>
 						<button
@@ -1790,7 +1872,14 @@
 						>
 						<span class="small search-status">{searchStatus}</span>
 					</div>
-					<pre class="page-text" bind:this={pageTextElement}>{#each pageSegments as segment}{#if segment.hit}<mark class:active={segment.active} class="search-hit">{segment.text}</mark>{:else}{segment.text}{/if}{/each}</pre>
+					<pre
+						class="page-text"
+						bind:this={
+							pageTextElement
+						}>{#each pageSegments as segment, index (index)}{#if segment.hit}<mark
+									class:active={segment.active}
+									class="search-hit">{segment.text}</mark
+								>{:else}{segment.text}{/if}{/each}</pre>
 				</div>
 				<div class="modal-foot">
 					<div class="row">
@@ -1816,8 +1905,12 @@
 				</div>
 				<div class="modal-main">
 					<div class="row">
-						<label>Q <input class="coordinate-input" type="number" bind:value={jumpQ} step="1" /></label>
-						<label>R <input class="coordinate-input" type="number" bind:value={jumpR} step="1" /></label>
+						<label
+							>Q <input class="coordinate-input" type="number" bind:value={jumpQ} step="1" /></label
+						>
+						<label
+							>R <input class="coordinate-input" type="number" bind:value={jumpR} step="1" /></label
+						>
 						<button type="button" onclick={goJump}>Enter</button>
 					</div>
 				</div>
@@ -2010,13 +2103,7 @@
 	}
 
 	.address {
-		font-family:
-			ui-monospace,
-			SFMono-Regular,
-			Menlo,
-			Monaco,
-			Consolas,
-			monospace;
+		font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 		color: #fff4d5;
 	}
 
@@ -2305,13 +2392,7 @@
 		white-space: pre-wrap;
 		word-break: break-word;
 		font-family:
-			ui-monospace,
-			SFMono-Regular,
-			Menlo,
-			Monaco,
-			Consolas,
-			'Liberation Mono',
-			monospace;
+			ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
 		font-size: 0.9rem;
 		line-height: 1.55;
 		color: #f6edd9;

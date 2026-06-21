@@ -37,11 +37,14 @@ type Client = {
 	rotation: Rotation;
 };
 
-type WireMessage =
-	| { type: 'join'; room?: unknown; name?: unknown }
-	| { type: 'state'; position?: unknown; rotation?: unknown }
-	| { type: 'chat'; text?: unknown }
-	| { type?: unknown };
+type WireMessage = {
+	type?: unknown;
+	room?: unknown;
+	name?: unknown;
+	position?: unknown;
+	rotation?: unknown;
+	text?: unknown;
+};
 
 const clients = new Map<string, Client>();
 const rooms = new Map<string, Set<string>>();
@@ -50,14 +53,22 @@ const roomMessages = new Map<string, RoomMessage[]>();
 export function babelWebSocketPlugin(): Plugin {
 	return {
 		name: 'babel-room-websocket',
-		configureServer(server) {
-			server.httpServer?.on('upgrade', (request, socket, head) => {
-				if (!isBabelSocketRequest(request)) return;
-				handleUpgrade(request, socket as Socket, head);
-			});
-		}
+		configureServer: attachUpgradeHandler,
+		configurePreviewServer: attachUpgradeHandler
 	};
 }
+
+function attachUpgradeHandler(server: { httpServer?: { on: HttpUpgradeRegistrar } | null }) {
+	server.httpServer?.on('upgrade', (request, socket, head) => {
+		if (!isBabelSocketRequest(request)) return;
+		handleUpgrade(request, socket as Socket, head);
+	});
+}
+
+type HttpUpgradeRegistrar = (
+	event: 'upgrade',
+	listener: (request: IncomingMessage, socket: Socket, head: Buffer) => void
+) => void;
 
 function isBabelSocketRequest(request: IncomingMessage) {
 	const host = request.headers.host ?? 'localhost';
@@ -245,7 +256,8 @@ function joinRoom(client: Client, room: string, name: string) {
 
 	const users = [...members]
 		.map((id) => clients.get(id))
-		.filter((member): member is Client => Boolean(member) && member.id !== client.id)
+		.filter((member): member is Client => Boolean(member))
+		.filter((member) => member.id !== client.id)
 		.map(snapshotClient);
 
 	writeJson(client, {
