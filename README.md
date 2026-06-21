@@ -1,42 +1,28 @@
-# sv
+# Library of Babel
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
+A SvelteKit and Three.js exploration of a deterministic hexagonal library.
 
-## Creating a project
+Walk between generated rooms, open volumes, search pages, and share a room with other connected readers through a lightweight websocket channel.
 
-If you're seeing this, you've probably already done this step. Congrats!
-
-```sh
-# create a new project
-npx sv create my-app
-```
-
-To recreate this project with the same configuration:
+## Run
 
 ```sh
-# recreate this project
-bun x sv@0.16.1 create --template minimal --types ts --add prettier eslint --install bun .
+bun i
+bun run dev
 ```
 
-## Developing
+Open `http://127.0.0.1:5173/`.
 
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
+## Scripts
 
 ```sh
-npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
+bun run check
+bun run build
+bun run preview
 ```
 
-## Building
+## Notes
 
-To create a production version of your app:
-
-```sh
-npm run build
-```
-
-You can preview the production build with `npm run preview`.
-
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+- Rooms use axial hex coordinates: `q`, `r`, and calculated `s`.
+- Book text is generated from room, wall, shelf, volume, and page address.
+- Room presence and chat are served by the local Vite websocket plugin at `/babel-ws`.
