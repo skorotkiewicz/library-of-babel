@@ -1332,8 +1332,9 @@
 			const module = (await import('gun/gun')) as unknown as {
 				default: (options?: unknown) => GunRef;
 			};
+			const relayProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
 			gun = module.default({
-				peers: [`${window.location.origin}/gun`],
+				peers: [`${relayProtocol}//${window.location.host}/gun`],
 				localStorage: true
 			});
 			realtimeStatus = 'online';
