@@ -10,8 +10,25 @@
 	const SHELVES_PER_WALL = 5;
 	const VOLUMES_PER_SHELF = 32;
 	const PAGES_PER_VOLUME = 410;
-	const ALPHABET = 'abcdefghijklmnopqrstuv, .';
-	const LETTERS = 'abcdefghijklmnopqrstuv';
+	const ALPHABET = 'abcdefghijklmnopqrstuvwxyz, .';
+	const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
+	const PAGE_LINE_COUNT = 40;
+	const PAGE_COLUMN_COUNT = 80;
+	const PAGE_SYMBOL_COUNT = PAGE_LINE_COUNT * PAGE_COLUMN_COUNT;
+	const PAGE_RADIX = BigInt(ALPHABET.length);
+	const PAGE_HALF_SYMBOL_COUNT = PAGE_SYMBOL_COUNT / 2;
+	const PAGE_HALF_SPACE = PAGE_RADIX ** BigInt(PAGE_HALF_SYMBOL_COUNT);
+	const PAGE_SPACE = PAGE_HALF_SPACE * PAGE_HALF_SPACE;
+	const PAGES_PER_ROOM = BigInt(4 * SHELVES_PER_WALL * VOLUMES_PER_SHELF * PAGES_PER_VOLUME);
+	const PAGE_LCG_A = PAGE_SPACE - (1n << 1024n) + 2n;
+	const PAGE_LCG_C = PAGE_SPACE - (1n << 768n) + 2n;
+	const PAGE_FEISTEL_KEYS = [
+		0x9e3779b97f4a7c15n,
+		0xbf58476d1ce4e5b9n,
+		0x94d049bb133111ebn,
+		0x2545f4914f6cdd1dn,
+		0xda942042e4dd58b5n
+	];
 	const PASSAGE_SIDES = [0, 3];
 	const BOOK_SIDES = [1, 2, 4, 5];
 	const SPINE_COLORS = [
@@ -25,16 +42,19 @@
 		'#6b2f48'
 	];
 	const REMOTE_COLORS = ['#62c6bd', '#f08a7d', '#86a8e7', '#d9b95e', '#8fcf70', '#d28bd6'];
+	const ROOM_KEY_HASH_OFFSET = 0x6c62272e07bb014262b821756295c58dn;
+	const ROOM_KEY_HASH_PRIME = 0x0000000001000000000000000000013bn;
+	const ROOM_KEY_HASH_MASK = (1n << 128n) - 1n;
 
 	type Room = {
-		q: number;
-		r: number;
+		q: bigint;
+		r: bigint;
 	};
 
 	type BookData = {
 		type?: 'book';
-		q: number;
-		r: number;
+		q: bigint;
+		r: bigint;
 		wall: number;
 		shelf: number;
 		volume: number;
@@ -64,11 +84,15 @@
 		active?: boolean;
 	};
 
+	type LibrarySearchResult = {
+		book: BookData;
+		page: number;
+	};
+
 	type RemoteUser = {
 		id: string;
 		name: string;
 		room: string | null;
-		lastSeen: number;
 		position: {
 			x: number;
 			y: number;
@@ -94,23 +118,26 @@
 		time: number;
 	};
 
-	type GunRecord = Record<string, unknown> | null;
-
-	type GunRef = {
-		get(key: string): GunRef;
-		map(): GunRef;
-		on(callback: (data: GunRecord, key: string) => void): GunRef;
-		off(): void;
-		put(data: GunRecord): GunRef;
-	};
+	type ServerMessage =
+		| {
+				type: 'welcome';
+				id: string;
+				room: string;
+				users: RemoteUser[];
+				messages: ChatMessage[];
+		  }
+		| { type: 'user_joined'; user: RemoteUser }
+		| { type: 'user_left'; id: string }
+		| { type: 'user_state'; user: RemoteUser }
+		| { type: 'chat'; message: ChatMessage };
 
 	const axialDirections = [
-		{ q: 1, r: 0, name: '+Q' },
-		{ q: 0, r: 1, name: '+R' },
-		{ q: -1, r: 1, name: '-Q +R' },
-		{ q: -1, r: 0, name: '-Q' },
-		{ q: 0, r: -1, name: '-R' },
-		{ q: 1, r: -1, name: '+Q -R' }
+		{ q: 1n, r: 0n, name: '+Q' },
+		{ q: 0n, r: 1n, name: '+R' },
+		{ q: -1n, r: 1n, name: '-Q +R' },
+		{ q: -1n, r: 0n, name: '-Q' },
+		{ q: 0n, r: -1n, name: '-R' },
+		{ q: 1n, r: -1n, name: '+Q -R' }
 	];
 
 	let sceneHost = $state<HTMLDivElement | null>(null);
@@ -119,18 +146,20 @@
 	let chatLogElement = $state<HTMLDivElement | null>(null);
 
 	let startOpen = $state(true);
-	let startQ = $state(0);
-	let startR = $state(0);
+	let startQ = $state('0');
+	let startR = $state('0');
 	let playerName = $state('');
-	let currentRoom = $state<Room>({ q: 0, r: 0 });
+	let currentRoom = $state<Room>({ q: 0n, r: 0n });
 	let roomHint = $state('Click a book or walk through one of the two passages.');
 	let jumpOpen = $state(false);
-	let jumpQ = $state(0);
-	let jumpR = $state(0);
+	let jumpQ = $state('0');
+	let jumpR = $state('0');
 	let bookOpen = $state(false);
 	let currentBook = $state<BookData | null>(null);
 	let currentBookPage = $state(1);
 	let currentPageText = $state('');
+	let librarySearchQuery = $state('');
+	let librarySearchStatus = $state('Search computes a location directly.');
 	let searchQuery = $state('');
 	let searchStatus = $state('No search');
 	let searchMatches = $state<TextMatch[]>([]);
@@ -140,26 +169,21 @@
 	let hoverVisible = $state(false);
 	let toastMessage = $state('');
 	let toastVisible = $state(false);
-	let realtimeStatus = $state<'offline' | 'connecting' | 'online'>('offline');
+	let wsStatus = $state<'offline' | 'connecting' | 'online'>('offline');
 	let activeUsers = $state<RemoteUser[]>([]);
 	let chatMessages = $state<ChatMessage[]>([]);
 	let chatDraft = $state('');
 
-	let roomAddressText = $derived(
-		`Q ${currentRoom.q} · R ${currentRoom.r} · S ${-currentRoom.q - currentRoom.r}`
-	);
+	let roomAddressText = $derived(roomAddressDisplay(currentRoom));
 	let currentBookAddress = $derived(
-		currentBook ? bookAddressString(currentBook, currentBookPage) : ''
+		currentBook ? compactBookAddressString(currentBook, currentBookPage) : ''
 	);
-	let roomKeyText = $derived(roomKey(currentRoom));
-	let canSendChat = $derived(realtimeStatus === 'online' && chatDraft.trim().length > 0);
+	let roomKeyText = $derived(roomAddressDisplay(currentRoom));
+	let canSearchLibrary = $derived(librarySearchQuery.trim().length > 0);
+	let canSendChat = $derived(wsStatus === 'online' && chatDraft.trim().length > 0);
 	let displayPlayerName = $derived(normalizedPlayerName());
 	let connectionLabel = $derived(
-		realtimeStatus === 'online'
-			? 'Live'
-			: realtimeStatus === 'connecting'
-				? 'Connecting'
-				: 'Offline'
+		wsStatus === 'online' ? 'Live' : wsStatus === 'connecting' ? 'Connecting' : 'Offline'
 	);
 
 	let scene!: THREE.Scene;
@@ -210,28 +234,26 @@
 	let pitch = 0;
 	let frameId = 0;
 	let toastTimer = 0;
+	let pageLcgAInverse: bigint | null = null;
+	let websocket: WebSocket | null = null;
 	let clientId = $state('');
-	let gun: GunRef | null = null;
-	let currentUserRef: GunRef | null = null;
-	let currentUsersMapRef: GunRef | null = null;
-	let currentMessagesMapRef: GunRef | null = null;
-	let currentGunRoomKey = '';
+	let reconnectTimer = 0;
+	let destroyed = false;
 	let lastStateSentAt = 0;
 	let lastStatePayload = '';
-	let lastPresencePrunedAt = 0;
 
 	onMount(() => {
 		playerName = loadPlayerName();
 
 		const last = loadLastRoom();
-		if (last && Number.isFinite(last.q) && Number.isFinite(last.r)) {
-			startQ = last.q;
-			startR = last.r;
+		if (last) {
+			startQ = last.q.toString();
+			startR = last.r.toString();
 		}
 
 		setupScene();
 		resetSearch(true);
-		makeRoom(parseIntSafe(startQ, 0), parseIntSafe(startR, 0));
+		makeRoom(parseRoomCoordinate(startQ), parseRoomCoordinate(startR));
 		frameId = requestAnimationFrame(animate);
 
 		window.addEventListener('keydown', handleKeydown);
@@ -242,7 +264,9 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		window.clearTimeout(toastTimer);
+		window.clearTimeout(reconnectTimer);
 		cancelAnimationFrame(frameId);
 		disconnectRealtime();
 		releaseLookLock();
@@ -597,23 +621,220 @@
 	}
 
 	function generatePageText(book: BookData, page: number) {
-		const key = `${book.q},${book.r}|w${book.wall}|s${book.shelf}|v${book.volume}|p${page}`;
-		const random = mulberry32(fnv1a(key));
+		let state = permutePageState(pageAddressIndex(book, page));
 		const lines: string[] = [];
-		for (let line = 0; line < 40; line++) {
+		for (let line = 0; line < PAGE_LINE_COUNT; line++) {
 			let text = '';
-			for (let column = 0; column < 80; column++) {
-				const index = Math.floor(random() * ALPHABET.length);
+			for (let column = 0; column < PAGE_COLUMN_COUNT; column++) {
+				const index = Number(state % PAGE_RADIX);
 				text += ALPHABET[index];
+				state /= PAGE_RADIX;
 			}
 			lines.push(text);
 		}
 		return lines.join('\n');
 	}
 
+	function pageAddressIndex(book: BookData, page: number) {
+		const roomIndex = cantorPair(signedToNatural(book.q), signedToNatural(book.r));
+		const wallIndex = BigInt(book.wall - 1);
+		const shelfIndex = BigInt(book.shelf - 1);
+		const volumeIndex = BigInt(book.volume - 1);
+		const pageIndex = BigInt(clamp(parseIntSafe(page, 1), 1, PAGES_PER_VOLUME) - 1);
+		const bookPageIndex =
+			((wallIndex * BigInt(SHELVES_PER_WALL) + shelfIndex) * BigInt(VOLUMES_PER_SHELF) +
+				volumeIndex) *
+				BigInt(PAGES_PER_VOLUME) +
+			pageIndex;
+
+		return (roomIndex * PAGES_PER_ROOM + bookPageIndex) % PAGE_SPACE;
+	}
+
+	function findTextInLibrary(text: string): LibrarySearchResult {
+		const pageState = encodeSearchPageState(text);
+		const addressIndex = invertPageState(pageState);
+		return decodePageAddress(addressIndex);
+	}
+
+	function encodeSearchPageState(text: string) {
+		const random = mulberry32(fnv1a(`${text}|search-fill`));
+		let state = 0n;
+		let place = 1n;
+
+		for (let position = 0; position < PAGE_SYMBOL_COUNT; position++) {
+			const character =
+				position < text.length ? text[position] : ALPHABET[Math.floor(random() * ALPHABET.length)];
+			const index = BigInt(ALPHABET.indexOf(character));
+			state += index * place;
+			place *= PAGE_RADIX;
+		}
+
+		return state;
+	}
+
+	function permutePageState(index: bigint) {
+		let state = (PAGE_LCG_A * index + PAGE_LCG_C) % PAGE_SPACE;
+		let left = state / PAGE_HALF_SPACE;
+		let right = state % PAGE_HALF_SPACE;
+
+		for (const key of PAGE_FEISTEL_KEYS) {
+			const mixed = positiveMod(left + pageRoundFunction(right, key), PAGE_HALF_SPACE);
+			left = right;
+			right = mixed;
+		}
+
+		return left * PAGE_HALF_SPACE + right;
+	}
+
+	function invertPageState(pageState: bigint) {
+		let left = pageState / PAGE_HALF_SPACE;
+		let right = pageState % PAGE_HALF_SPACE;
+
+		for (let index = PAGE_FEISTEL_KEYS.length - 1; index >= 0; index--) {
+			const key = PAGE_FEISTEL_KEYS[index];
+			const previousLeft = positiveMod(right - pageRoundFunction(left, key), PAGE_HALF_SPACE);
+			right = left;
+			left = previousLeft;
+		}
+
+		const lcgState = left * PAGE_HALF_SPACE + right;
+		return positiveMod(
+			getPageLcgAInverse() * positiveMod(lcgState - PAGE_LCG_C, PAGE_SPACE),
+			PAGE_SPACE
+		);
+	}
+
+	function decodePageAddress(index: bigint): LibrarySearchResult {
+		let bookPageIndex = index % PAGES_PER_ROOM;
+		const roomIndex = index / PAGES_PER_ROOM;
+
+		const page = Number(bookPageIndex % BigInt(PAGES_PER_VOLUME)) + 1;
+		bookPageIndex /= BigInt(PAGES_PER_VOLUME);
+		const volume = Number(bookPageIndex % BigInt(VOLUMES_PER_SHELF)) + 1;
+		bookPageIndex /= BigInt(VOLUMES_PER_SHELF);
+		const shelf = Number(bookPageIndex % BigInt(SHELVES_PER_WALL)) + 1;
+		bookPageIndex /= BigInt(SHELVES_PER_WALL);
+		const wall = Number(bookPageIndex) + 1;
+		const [naturalQ, naturalR] = cantorUnpair(roomIndex);
+		const q = naturalToSigned(naturalQ);
+		const r = naturalToSigned(naturalR);
+
+		const book = {
+			type: 'book' as const,
+			q,
+			r,
+			wall,
+			shelf,
+			volume,
+			title: makeTitle(`${q},${r},${wall},${shelf},${volume}`)
+		};
+
+		return { book, page };
+	}
+
+	function pageRoundFunction(value: bigint, key: bigint) {
+		let mixed = positiveMod(value + key, PAGE_HALF_SPACE);
+		mixed = positiveMod(mixed * (PAGE_LCG_A % PAGE_HALF_SPACE) + PAGE_LCG_C + key, PAGE_HALF_SPACE);
+		mixed ^= mixed >> 97n;
+		mixed = positiveMod(mixed * 0x9e3779b97f4a7c15n + key, PAGE_HALF_SPACE);
+		mixed ^= mixed >> 53n;
+		return positiveMod(mixed, PAGE_HALF_SPACE);
+	}
+
+	function getPageLcgAInverse() {
+		pageLcgAInverse ??= modularInverse(PAGE_LCG_A, PAGE_SPACE);
+		return pageLcgAInverse;
+	}
+
+	function modularInverse(value: bigint, modulus: bigint) {
+		let previousCoefficient = 0n;
+		let coefficient = 1n;
+		let previousRemainder = modulus;
+		let remainder = positiveMod(value, modulus);
+
+		while (remainder !== 0n) {
+			const quotient = previousRemainder / remainder;
+			[previousCoefficient, coefficient] = [
+				coefficient,
+				previousCoefficient - quotient * coefficient
+			];
+			[previousRemainder, remainder] = [remainder, previousRemainder - quotient * remainder];
+		}
+
+		if (previousRemainder !== 1n) {
+			throw new Error('Page permutation is not invertible.');
+		}
+
+		return positiveMod(previousCoefficient, modulus);
+	}
+
+	function signedToNatural(value: bigint) {
+		return value >= 0n ? value * 2n : -value * 2n - 1n;
+	}
+
+	function naturalToSigned(value: bigint) {
+		return value % 2n === 0n ? value / 2n : -(value + 1n) / 2n;
+	}
+
+	function cantorPair(a: bigint, b: bigint) {
+		const sum = a + b;
+		return (sum * (sum + 1n)) / 2n + b;
+	}
+
+	function cantorUnpair(value: bigint): [bigint, bigint] {
+		const diagonal = (integerSqrt(8n * value + 1n) - 1n) / 2n;
+		const diagonalStart = (diagonal * (diagonal + 1n)) / 2n;
+		const b = value - diagonalStart;
+		return [diagonal - b, b];
+	}
+
+	function integerSqrt(value: bigint) {
+		if (value < 0n) throw new Error('Cannot take square root of a negative bigint.');
+		if (value < 2n) return value;
+
+		let estimate = 1n << BigInt(Math.ceil(value.toString(2).length / 2));
+		while (true) {
+			const next = (estimate + value / estimate) >> 1n;
+			if (next >= estimate) return estimate;
+			estimate = next;
+		}
+	}
+
+	function positiveMod(value: bigint, modulus: bigint) {
+		const result = value % modulus;
+		return result >= 0n ? result : result + modulus;
+	}
+
+	function normalizeLibrarySearchText(input: string) {
+		const text = input.toLowerCase().replace(/\s+/g, ' ').trim();
+		if (!text) return { text, error: 'Enter text to search.' };
+		if (text.length > PAGE_SYMBOL_COUNT) {
+			return { text, error: `Search text must fit within ${PAGE_SYMBOL_COUNT} symbols.` };
+		}
+
+		const unsupported = [
+			...new Set([...text].filter((character) => !ALPHABET.includes(character)))
+		];
+		if (unsupported.length > 0) {
+			return {
+				text,
+				error: `Unsupported symbols for this library: ${unsupported.join(' ')}`
+			};
+		}
+
+		return { text, error: '' };
+	}
+
 	function bookAddressString(book: BookData, page = currentBookPage) {
 		const s = -book.q - book.r;
 		return `hex(q:${book.q}, r:${book.r}, s:${s}) / wall:${book.wall} / shelf:${book.shelf} / volume:${book.volume} / page:${page}`;
+	}
+
+	function compactBookAddressString(book: BookData, page = currentBookPage) {
+		const s = -book.q - book.r;
+		return `hex(q:${formatCoordinatePrefix(book.q)}, r:${formatCoordinatePrefix(
+			book.r
+		)}, s:${formatCoordinatePrefix(s)}) / wall:${book.wall} / shelf:${book.shelf} / volume:${book.volume} / page:${page}`;
 	}
 
 	function sideInfo(index: number) {
@@ -646,7 +867,7 @@
 		orientAlong(mesh, dir);
 	}
 
-	function makeRoom(q: number, r: number) {
+	function makeRoom(q: bigint, r: bigint) {
 		currentRoom = { q, r };
 		clearRoom();
 		roomHint = 'Address is deterministic: each book regenerates the same pages.';
@@ -735,7 +956,7 @@
 		for (let side = 0; side < 6; side++) buildWall(side, q, r);
 	}
 
-	function buildWall(index: number, q: number, r: number) {
+	function buildWall(index: number, q: bigint, r: bigint) {
 		const info = sideInfo(index);
 		if (isPassageSide(index)) {
 			buildPassage(info, index);
@@ -830,7 +1051,7 @@
 		roomGroup.add(sconce);
 	}
 
-	function buildBookWall(info: (typeof sides)[number], index: number, q: number, r: number) {
+	function buildBookWall(info: (typeof sides)[number], index: number, q: bigint, r: bigint) {
 		const wallNumber = bookWallNumber(index);
 		const panel = new THREE.Mesh(wallGeometry, matWall);
 		panel.scale.set(info.len, 1, 1);
@@ -911,7 +1132,9 @@
 	function portalLabel(index: number) {
 		const direction = axialDirections[index];
 		const passageNumber = PASSAGE_SIDES.indexOf(index) + 1;
-		return `Passage ${passageNumber}: ${currentRoom.q + direction.q}, ${currentRoom.r + direction.r}`;
+		return `Passage ${passageNumber}: ${formatCoordinateCompact(
+			currentRoom.q + direction.q
+		)}, ${formatCoordinateCompact(currentRoom.r + direction.r)}`;
 	}
 
 	function createTextSprite(text: string, size = 0.52) {
@@ -1114,10 +1337,10 @@
 		updateCameraRotation();
 		joinRealtimeRoom();
 		sendLocalState(true);
-		showToast(`Entered hex room Q ${nextQ}, R ${nextR}, S ${-nextQ - nextR}`);
+		showToast(`Entered ${roomAddressDisplay({ q: nextQ, r: nextR })}`);
 	}
 
-	function jumpToRoom(q: number, r: number) {
+	function jumpToRoom(q: bigint, r: bigint) {
 		makeRoom(q, r);
 		camera.position.set(0, 1.65, 3);
 		yaw = Math.PI;
@@ -1125,7 +1348,7 @@
 		updateCameraRotation();
 		joinRealtimeRoom();
 		sendLocalState(true);
-		showToast(`Entered hex room Q ${q}, R ${r}, S ${-q - r}`);
+		showToast(`Entered ${roomAddressDisplay({ q, r })}`);
 	}
 
 	function updateHover() {
@@ -1170,13 +1393,13 @@
 		}
 	}
 
-	function openBook(data: BookData) {
+	function openBook(data: BookData, page = 1, initialSearch = '') {
 		releaseLookLock();
 		keys.clear();
 		currentBook = { ...data };
-		currentBookPage = 1;
-		searchQuery = '';
-		resetSearch(true);
+		currentBookPage = page;
+		searchQuery = initialSearch;
+		if (!initialSearch) resetSearch(true);
 		renderPage();
 		bookOpen = true;
 	}
@@ -1278,27 +1501,59 @@
 	function enterLibrary() {
 		startOpen = false;
 		savePlayerName(playerName);
-		jumpToRoom(parseIntSafe(startQ, 0), parseIntSafe(startR, 0));
+		jumpToRoom(parseRoomCoordinate(startQ), parseRoomCoordinate(startR));
 		connectRealtime();
 		requestLookLock();
 	}
 
 	function randomStartRoom() {
-		startQ = Math.floor(Math.random() * 20001) - 10000;
-		startR = Math.floor(Math.random() * 20001) - 10000;
+		startQ = String(Math.floor(Math.random() * 20001) - 10000);
+		startR = String(Math.floor(Math.random() * 20001) - 10000);
 	}
 
 	function openJumpModal() {
 		releaseLookLock();
 		keys.clear();
-		jumpQ = currentRoom.q;
-		jumpR = currentRoom.r;
+		jumpQ = currentRoom.q.toString();
+		jumpR = currentRoom.r.toString();
 		jumpOpen = true;
 	}
 
 	function goJump() {
-		jumpToRoom(parseIntSafe(jumpQ, 0), parseIntSafe(jumpR, 0));
+		jumpToRoom(
+			parseRoomCoordinate(jumpQ, currentRoom.q),
+			parseRoomCoordinate(jumpR, currentRoom.r)
+		);
 		closeModals();
+	}
+
+	function searchEntireLibrary(event: SubmitEvent) {
+		event.preventDefault();
+		const normalized = normalizeLibrarySearchText(librarySearchQuery);
+		if (normalized.error) {
+			librarySearchStatus = normalized.error;
+			return;
+		}
+
+		try {
+			const result = findTextInLibrary(normalized.text);
+			librarySearchQuery = normalized.text;
+			librarySearchStatus = `Found at ${compactBookAddressString(result.book, result.page)}`;
+			if (startOpen) {
+				startOpen = false;
+				savePlayerName(playerName);
+				connectRealtime();
+			}
+			jumpToRoom(result.book.q, result.book.r);
+			openBook(
+				result.book,
+				result.page,
+				normalized.text.length <= PAGE_COLUMN_COUNT ? normalized.text : ''
+			);
+			showToast('Found passage at line 1, column 1.');
+		} catch (error) {
+			librarySearchStatus = error instanceof Error ? error.message : 'Library search failed.';
+		}
 	}
 
 	function previousPage() {
@@ -1322,147 +1577,125 @@
 		}
 	}
 
-	async function connectRealtime() {
-		if (gun || realtimeStatus === 'connecting') return;
+	function connectRealtime() {
+		if (
+			websocket &&
+			(websocket.readyState === WebSocket.CONNECTING || websocket.readyState === WebSocket.OPEN)
+		)
+			return;
 
-		realtimeStatus = 'connecting';
-		clientId = clientId || makeClientId();
+		window.clearTimeout(reconnectTimer);
+		wsStatus = 'connecting';
+		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+		websocket = new WebSocket(`${protocol}//${window.location.host}/babel-ws`);
 
-		try {
-			const module = (await import('gun/gun')) as unknown as {
-				default: (options?: unknown) => GunRef;
-			};
-			const relayProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-			gun = module.default({
-				peers: [`${relayProtocol}//${window.location.host}/gun`],
-				localStorage: true
-			});
-			realtimeStatus = 'online';
+		websocket.addEventListener('open', () => {
+			wsStatus = 'online';
 			joinRealtimeRoom();
 			sendLocalState(true);
-		} catch {
-			realtimeStatus = 'offline';
-			showToast('Gun realtime is offline.');
-		}
+		});
+
+		websocket.addEventListener('message', (event) => handleRealtimeMessage(event));
+		websocket.addEventListener('close', scheduleReconnect);
+		websocket.addEventListener('error', () => {
+			wsStatus = 'offline';
+			websocket?.close();
+		});
 	}
 
 	function disconnectRealtime() {
-		leaveRealtimeRoom();
-		gun = null;
-		realtimeStatus = 'offline';
+		websocket?.close();
+		websocket = null;
+		wsStatus = 'offline';
+	}
+
+	function scheduleReconnect() {
+		websocket = null;
+		wsStatus = 'offline';
+		clientId = '';
+		clearRemoteUsers();
+		if (destroyed || startOpen) return;
+		window.clearTimeout(reconnectTimer);
+		reconnectTimer = window.setTimeout(connectRealtime, 1200);
 	}
 
 	function joinRealtimeRoom() {
-		if (!gun || realtimeStatus !== 'online') return;
-
-		leaveRealtimeRoom();
 		clearRemoteUsers();
 		chatMessages = [];
-		currentGunRoomKey = roomKey(currentRoom);
 		lastStatePayload = '';
-
-		const roomRef = gun.get('library-of-babel').get('rooms').get(currentGunRoomKey);
-		currentUserRef = roomRef.get('users').get(clientId);
-		currentUsersMapRef = roomRef.get('users').map();
-		currentMessagesMapRef = roomRef.get('messages').map();
-
-		currentUsersMapRef.on(handleGunUser);
-		currentMessagesMapRef.on(handleGunMessage);
-		sendLocalState(true);
-	}
-
-	function leaveRealtimeRoom() {
-		if (currentUserRef) currentUserRef.put(null);
-		currentUsersMapRef?.off();
-		currentMessagesMapRef?.off();
-		currentUserRef = null;
-		currentUsersMapRef = null;
-		currentMessagesMapRef = null;
-		currentGunRoomKey = '';
+		if (wsStatus !== 'online') return;
+		sendRealtime({
+			type: 'join',
+			room: roomWireKey(currentRoom),
+			name: normalizedPlayerName()
+		});
 	}
 
 	function sendLocalState(force = false) {
-		if (realtimeStatus !== 'online' || !currentUserRef) return;
+		if (wsStatus !== 'online' || !websocket || websocket.readyState !== WebSocket.OPEN) return;
 		const now = performance.now();
 		if (!force && now - lastStateSentAt < 120) return;
 
 		const payload = {
-			id: clientId,
-			name: normalizedPlayerName(),
-			room: currentGunRoomKey,
-			x: roundForWire(camera.position.x),
-			y: roundForWire(camera.position.y),
-			z: roundForWire(camera.position.z),
-			yaw: roundForWire(yaw),
-			pitch: roundForWire(pitch)
-		};
-		const encoded = JSON.stringify(payload);
-		if (!force && encoded === lastStatePayload && now - lastStateSentAt < 3000) return;
-		lastStatePayload = encoded;
-		lastStateSentAt = now;
-		currentUserRef.put({ ...payload, lastSeen: Date.now() });
-	}
-
-	function handleGunUser(data: GunRecord, key: string) {
-		if (!data) {
-			removeRemoteUser(key);
-			return;
-		}
-
-		const user = parseGunUser(data, key);
-		if (!user || user.id === clientId || user.room !== currentGunRoomKey) {
-			removeRemoteUser(key);
-			return;
-		}
-
-		updateRemoteUser(user);
-	}
-
-	function handleGunMessage(data: GunRecord, key: string) {
-		const message = parseGunMessage(data, key);
-		if (!message) return;
-
-		chatMessages = [...chatMessages.filter((item) => item.id !== message.id), message]
-			.sort((a, b) => a.time - b.time)
-			.slice(-80);
-		void tick().then(scrollChatToBottom);
-	}
-
-	function parseGunUser(data: GunRecord, key: string): RemoteUser | null {
-		if (!isRecord(data)) return null;
-		const position = isRecord(data.position) ? data.position : {};
-		const rotation = isRecord(data.rotation) ? data.rotation : {};
-		const lastSeen = numberValue(data.lastSeen, 0);
-
-		return {
-			id: stringValue(data.id, key),
-			name: stringValue(data.name, 'Reader').slice(0, 32),
-			room: stringValue(data.room, ''),
-			lastSeen,
+			type: 'state',
 			position: {
-				x: numberValue(data.x, numberValue(position.x, 0)),
-				y: numberValue(data.y, numberValue(position.y, 1.65)),
-				z: numberValue(data.z, numberValue(position.z, 0))
+				x: roundForWire(camera.position.x),
+				y: roundForWire(camera.position.y),
+				z: roundForWire(camera.position.z)
 			},
 			rotation: {
-				yaw: numberValue(data.yaw, numberValue(rotation.yaw, 0)),
-				pitch: numberValue(data.pitch, numberValue(rotation.pitch, 0))
+				yaw: roundForWire(yaw),
+				pitch: roundForWire(pitch)
 			}
 		};
+		const encoded = JSON.stringify(payload);
+		if (!force && encoded === lastStatePayload) return;
+		lastStatePayload = encoded;
+		lastStateSentAt = now;
+		websocket.send(encoded);
 	}
 
-	function parseGunMessage(data: GunRecord, key: string): ChatMessage | null {
-		if (!isRecord(data)) return null;
-		const text = stringValue(data.text, '').trim();
-		if (!text) return null;
+	function sendRealtime(payload: unknown) {
+		if (!websocket || websocket.readyState !== WebSocket.OPEN) return;
+		websocket.send(JSON.stringify(payload));
+	}
 
-		return {
-			id: stringValue(data.id, key),
-			userId: stringValue(data.userId, ''),
-			name: stringValue(data.name, 'Reader').slice(0, 32),
-			text: text.slice(0, 500),
-			time: numberValue(data.time, Date.now())
-		};
+	function handleRealtimeMessage(event: MessageEvent<string>) {
+		let message: ServerMessage;
+		try {
+			message = JSON.parse(event.data) as ServerMessage;
+		} catch {
+			return;
+		}
+
+		if (message.type === 'welcome') {
+			clientId = message.id;
+			clearRemoteUsers();
+			for (const user of message.users) updateRemoteUser(user);
+			chatMessages = message.messages;
+			void tick().then(scrollChatToBottom);
+			return;
+		}
+
+		if (message.type === 'user_joined') {
+			updateRemoteUser(message.user);
+			return;
+		}
+
+		if (message.type === 'user_left') {
+			removeRemoteUser(message.id);
+			return;
+		}
+
+		if (message.type === 'user_state') {
+			updateRemoteUser(message.user);
+			return;
+		}
+
+		if (message.type === 'chat') {
+			chatMessages = [...chatMessages, message.message].slice(-80);
+			void tick().then(scrollChatToBottom);
+		}
 	}
 
 	function updateRemoteUser(user: RemoteUser) {
@@ -1550,38 +1783,15 @@
 		}
 	}
 
-	function pruneStalePresence() {
-		const now = Date.now();
-		if (now - lastPresencePrunedAt < 1000) return;
-		lastPresencePrunedAt = now;
-
-		for (const user of remoteUsersById.values()) {
-			if (now - user.lastSeen > 12000) removeRemoteUser(user.id);
-		}
-	}
-
 	function sendChat(event: SubmitEvent) {
 		event.preventDefault();
 		const text = chatDraft.trim();
 		if (!text) return;
-		if (realtimeStatus !== 'online' || !gun || !currentGunRoomKey) {
+		if (wsStatus !== 'online') {
 			showToast('Room chat is offline.');
 			return;
 		}
-		const id = makeClientId();
-		gun
-			.get('library-of-babel')
-			.get('rooms')
-			.get(currentGunRoomKey)
-			.get('messages')
-			.get(id)
-			.put({
-				id,
-				userId: clientId,
-				name: normalizedPlayerName(),
-				text: text.replace(/\s+/g, ' ').slice(0, 500),
-				time: Date.now()
-			});
+		sendRealtime({ type: 'chat', text });
 		chatDraft = '';
 	}
 
@@ -1599,29 +1809,21 @@
 		return REMOTE_COLORS[fnv1a(id) % REMOTE_COLORS.length];
 	}
 
-	function roomKey(room: Room) {
-		return `${room.q},${room.r}`;
+	function roomWireKey(room: Room) {
+		return `room-v1:${fnv1a128(`${room.q},${room.r}`)}`;
 	}
 
-	function makeClientId() {
-		if (crypto.randomUUID) return crypto.randomUUID();
-		return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+	function fnv1a128(str: string) {
+		let hash = ROOM_KEY_HASH_OFFSET;
+		for (let i = 0; i < str.length; i++) {
+			hash ^= BigInt(str.charCodeAt(i));
+			hash = (hash * ROOM_KEY_HASH_PRIME) & ROOM_KEY_HASH_MASK;
+		}
+		return hash.toString(16).padStart(32, '0');
 	}
 
 	function roundForWire(value: number) {
 		return Math.round(value * 1000) / 1000;
-	}
-
-	function stringValue(value: unknown, fallback: string) {
-		return typeof value === 'string' ? value : fallback;
-	}
-
-	function numberValue(value: unknown, fallback: number) {
-		return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-	}
-
-	function isRecord(value: unknown): value is Record<string, unknown> {
-		return typeof value === 'object' && value !== null;
 	}
 
 	function angleDelta(from: number, to: number) {
@@ -1650,7 +1852,6 @@
 			sendLocalState();
 		}
 		updateRemoteAvatars();
-		pruneStalePresence();
 		renderer.render(scene, camera);
 		frameId = requestAnimationFrame(animate);
 	}
@@ -1673,9 +1874,46 @@
 		return Number.isFinite(number) ? Math.trunc(number) : fallback;
 	}
 
+	function roomAddressDisplay(room: Room) {
+		return `Q ${formatCoordinateCompact(room.q)} · R ${formatCoordinateCompact(
+			room.r
+		)} · S ${formatCoordinateCompact(-room.q - room.r)}`;
+	}
+
+	function formatCoordinateCompact(value: bigint, maxLength = 22) {
+		const text = value.toString();
+		if (text.length <= maxLength) return text;
+		const sign = text.startsWith('-') ? '-' : '';
+		const unsigned = sign ? text.slice(1) : text;
+		const headLength = Math.max(4, Math.floor((maxLength - sign.length - 3) / 2));
+		const tailLength = Math.max(4, maxLength - sign.length - 3 - headLength);
+		return `${sign}${unsigned.slice(0, headLength)}...${unsigned.slice(-tailLength)}`;
+	}
+
+	function formatCoordinatePrefix(value: bigint, digits = 3) {
+		const text = value.toString();
+		const sign = text.startsWith('-') ? '-' : '';
+		const unsigned = sign ? text.slice(1) : text;
+		if (unsigned.length <= digits) return text;
+		return `${sign}${unsigned.slice(0, digits)}...`;
+	}
+
+	function parseRoomCoordinate(value: unknown, fallback = 0n) {
+		const text = String(value).trim();
+		if (!/^-?\d+$/.test(text)) return fallback;
+		try {
+			return BigInt(text);
+		} catch {
+			return fallback;
+		}
+	}
+
 	function saveLastRoom(room: Room) {
 		try {
-			localStorage.setItem('babel:lastRoom', JSON.stringify(room));
+			localStorage.setItem(
+				'babel:lastRoom',
+				JSON.stringify({ q: room.q.toString(), r: room.r.toString() })
+			);
 		} catch {
 			// localStorage can be unavailable in private browsing contexts.
 		}
@@ -1683,7 +1921,15 @@
 
 	function loadLastRoom(): Room | null {
 		try {
-			return JSON.parse(localStorage.getItem('babel:lastRoom') || 'null') as Room | null;
+			const stored = JSON.parse(localStorage.getItem('babel:lastRoom') || 'null') as {
+				q?: unknown;
+				r?: unknown;
+			} | null;
+			if (!stored) return null;
+			return {
+				q: parseRoomCoordinate(stored.q),
+				r: parseRoomCoordinate(stored.r)
+			};
 		} catch {
 			return null;
 		}
@@ -1756,10 +2002,20 @@
 				<div class="row start-controls" aria-label="starting room controls">
 					<span class="pill">Start hex room</span>
 					<label
-						>Q <input class="coordinate-input" type="number" bind:value={startQ} step="1" /></label
+						>Q <input
+							class="coordinate-input"
+							type="text"
+							inputmode="numeric"
+							bind:value={startQ}
+						/></label
 					>
 					<label
-						>R <input class="coordinate-input" type="number" bind:value={startR} step="1" /></label
+						>R <input
+							class="coordinate-input"
+							type="text"
+							inputmode="numeric"
+							bind:value={startR}
+						/></label
 					>
 					<label
 						>Name
@@ -1774,6 +2030,21 @@
 					<button type="button" onclick={enterLibrary}>Enter Library</button>
 					<button type="button" onclick={randomStartRoom}>Random Hex</button>
 				</div>
+				<form class="library-search start-search" onsubmit={searchEntireLibrary}>
+					<label
+						>Find
+						<input
+							class="library-search-input"
+							type="search"
+							bind:value={librarySearchQuery}
+							placeholder="Text in the library"
+							autocomplete="off"
+							maxlength={PAGE_SYMBOL_COUNT}
+						/></label
+					>
+					<button type="submit" disabled={!canSearchLibrary}>Search all</button>
+					<div class="small search-result-status">{librarySearchStatus}</div>
+				</form>
 				<div class="start-grid">
 					<div class="info-box">
 						<strong>Explore</strong><br />
@@ -1795,8 +2066,23 @@
 			<div class="small">{roomHint}</div>
 			<div class="row hud-actions">
 				<button type="button" onclick={openJumpModal}>Enter another hex room</button>
-				<button type="button" onclick={() => jumpToRoom(0, 0)}>Return to 0,0</button>
+				<button type="button" onclick={() => jumpToRoom(0n, 0n)}>Return to 0,0</button>
 			</div>
+			<form class="library-search" onsubmit={searchEntireLibrary}>
+				<label
+					>Find
+					<input
+						class="library-search-input"
+						type="search"
+						bind:value={librarySearchQuery}
+						placeholder="Text in the library"
+						autocomplete="off"
+						maxlength={PAGE_SYMBOL_COUNT}
+					/></label
+				>
+				<button type="submit" disabled={!canSearchLibrary}>Search all</button>
+				<div class="small search-result-status">{librarySearchStatus}</div>
+			</form>
 		</div>
 	</div>
 
@@ -1816,7 +2102,7 @@
 					{connectionLabel} · {activeUsers.length + 1} reader{activeUsers.length === 0 ? '' : 's'}
 				</div>
 			</div>
-			<span class:online={realtimeStatus === 'online'} class="status-dot" aria-hidden="true"></span>
+			<span class:online={wsStatus === 'online'} class="status-dot" aria-hidden="true"></span>
 		</div>
 		<div class="reader-list" aria-label="readers in this room">
 			<span class="reader-chip self">{displayPlayerName}</span>
@@ -1953,7 +2239,7 @@
 						<button type="button" onclick={nextPage}>Next page</button>
 						<button type="button" onclick={copyCurrentAddress}>Copy address</button>
 					</div>
-					<span class="small">Alphabet: 22 letters, comma, period, and space.</span>
+					<span class="small">Alphabet: 26 letters, comma, period, and space.</span>
 				</div>
 			</div>
 		</div>
@@ -1972,10 +2258,20 @@
 				<div class="modal-main">
 					<div class="row">
 						<label
-							>Q <input class="coordinate-input" type="number" bind:value={jumpQ} step="1" /></label
+							>Q <input
+								class="coordinate-input"
+								type="text"
+								inputmode="numeric"
+								bind:value={jumpQ}
+							/></label
 						>
 						<label
-							>R <input class="coordinate-input" type="number" bind:value={jumpR} step="1" /></label
+							>R <input
+								class="coordinate-input"
+								type="text"
+								inputmode="numeric"
+								bind:value={jumpR}
+							/></label
 						>
 						<button type="button" onclick={goJump}>Enter</button>
 					</div>
@@ -2119,7 +2415,7 @@
 	}
 
 	.coordinate-input {
-		width: 86px;
+		width: 116px;
 		text-align: center;
 	}
 
@@ -2132,6 +2428,35 @@
 		grid-template-columns: 1fr 1fr;
 		gap: 14px;
 		margin-top: 20px;
+	}
+
+	.library-search {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 10px;
+		align-items: center;
+		margin-top: 10px;
+	}
+
+	.start-search {
+		margin-top: 16px;
+	}
+
+	.library-search label {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		min-width: min(100%, 270px);
+	}
+
+	.library-search-input {
+		width: min(260px, 100%);
+		text-align: left;
+	}
+
+	.search-result-status {
+		flex-basis: 100%;
+		overflow-wrap: anywhere;
 	}
 
 	.info-box {
@@ -2171,6 +2496,7 @@
 	.address {
 		font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 		color: #fff4d5;
+		overflow-wrap: anywhere;
 	}
 
 	.small {
@@ -2420,6 +2746,14 @@
 		align-items: center;
 		justify-content: space-between;
 		border-bottom: 1px solid var(--line);
+	}
+
+	.modal-head > div {
+		min-width: 0;
+	}
+
+	.modal-head button {
+		flex: 0 0 auto;
 	}
 
 	.modal-foot {

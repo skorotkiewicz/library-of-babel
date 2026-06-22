@@ -1,11 +1,11 @@
 import adapter from '@sveltejs/adapter-auto';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
-import { gunRelayPlugin } from './gun-relay-plugin';
+import { babelWebSocketPlugin } from './babel-websocket-plugin';
 
 export default defineConfig({
 	plugins: [
-		gunRelayPlugin(),
+		babelWebSocketPlugin(),
 		sveltekit({
 			compilerOptions: {
 				// Force runes mode for the project, except for libraries. Can be removed in svelte 6.

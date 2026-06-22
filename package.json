@@ -14,7 +14,6 @@
 		"format": "prettier --write ."
 	},
 	"dependencies": {
-		"gun": "^0.2020.1241",
 		"three": "^0.160.0"
 	},
 	"devDependencies": {
