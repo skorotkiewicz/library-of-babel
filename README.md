@@ -13,10 +13,10 @@ bun run dev
 
 Open `http://127.0.0.1:5173/`.
 
-Multiplayer is enabled by default. To start without chat or reader presence, set `BABEL_WEBSOCKET=0`.
+Multiplayer is disabled by default. To start with chat or reader presence, set `BABEL_WEBSOCKET=1`.
 
 ```sh
-BABEL_WEBSOCKET=0 bun run dev
+BABEL_WEBSOCKET=1 bun run dev
 ```
 
 The same flag works with `bun run preview`.

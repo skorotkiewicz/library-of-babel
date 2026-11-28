@@ -5,7 +5,7 @@ import { babelWebSocketPlugin } from './babel-websocket-plugin';
 
 export default defineConfig({
 	plugins: [
-		process.env.BABEL_WEBSOCKET !== '0' && babelWebSocketPlugin(),
+		process.env.BABEL_WEBSOCKET === '1' && babelWebSocketPlugin(),
 		sveltekit({
 			compilerOptions: {
 				// Force runes mode for the project, except for libraries. Can be removed in svelte 6.
