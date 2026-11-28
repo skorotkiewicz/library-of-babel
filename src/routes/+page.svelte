@@ -23,6 +23,7 @@
 	import { createRoomAudio } from '$lib/room-audio.svelte';
 	import { HALL_HALF_LENGTH, moveInHallway, type HallSide } from '$lib/hallway';
 	import { buildHallwayScene } from '$lib/hallway-scene';
+	import { buildOpenDoorway } from '$lib/open-doorway';
 	import { roomGazette, roomWelcomeNote, type TableDocumentKind } from '$lib/room-papers';
 	import { createTableDocument, type TableDocumentHit } from '$lib/table-documents';
 	import { createRoomNavigator, movementSeconds, PASSAGE_EXIT_DEPTH } from '$lib/navigation';
@@ -215,8 +216,7 @@
 	let matLampGlass!: THREE.MeshStandardMaterial;
 	let matSconceBrass!: THREE.MeshStandardMaterial;
 	let matSconceShade!: THREE.MeshStandardMaterial;
-	let matPortal!: THREE.MeshStandardMaterial;
-	let matPortalHover!: THREE.MeshStandardMaterial;
+	let doorTargetMaterial!: THREE.MeshBasicMaterial;
 	let matPaperEdge!: THREE.MeshStandardMaterial;
 	let bookGeometry!: THREE.BoxGeometry;
 	let shelfGeometry!: THREE.BoxGeometry;
@@ -326,8 +326,7 @@
 			matLampGlass,
 			matSconceBrass,
 			matSconceShade,
-			matPortal,
-			matPortalHover,
+			doorTargetMaterial,
 			matPaperEdge
 		]);
 		bookGeometry?.dispose();
@@ -425,22 +424,7 @@
 			emissive: 0xffad65,
 			roughness: 0.58
 		});
-		matPortal = new THREE.MeshStandardMaterial({
-			color: 0xffd28a,
-			emissive: 0xb86a18,
-			emissiveIntensity: 0.9,
-			transparent: true,
-			opacity: 0.45,
-			side: THREE.DoubleSide
-		});
-		matPortalHover = new THREE.MeshStandardMaterial({
-			color: 0xffe7b5,
-			emissive: 0xff9b2d,
-			emissiveIntensity: 1.25,
-			transparent: true,
-			opacity: 0.62,
-			side: THREE.DoubleSide
-		});
+		doorTargetMaterial = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
 		matPaperEdge = new THREE.MeshStandardMaterial({ color: 0xe8d9b0, roughness: 0.92 });
 
 		raycaster = new THREE.Raycaster();
@@ -789,7 +773,7 @@
 			wood: matShelf,
 			trim: matTrim,
 			shade: matSconceShade,
-			portal: matPortal,
+			portal: doorTargetMaterial,
 			portalGeometry,
 			createLabelTexture,
 			formatCoordinate: (value) => formatCoordinateCompact(value, 12)
@@ -873,13 +857,23 @@
 		putBox(topTrim, info.center.clone(), info.dir, WALL_HEIGHT - 0.12, 0.2);
 		roomGroup.add(topTrim);
 
-		const portal = new THREE.Mesh(portalGeometry, matPortal) as unknown as Hoverable;
+		const portal = new THREE.Mesh(portalGeometry, doorTargetMaterial) as unknown as Hoverable;
 		portal.position.copy(info.center).addScaledVector(info.normal, 0.04);
 		portal.position.y = DOOR_HEIGHT / 2;
 		orientAlong(portal, info.dir);
 		portal.userData = { type: 'portal', side: index, label: portalLabel(index) };
 		roomGroup.add(portal);
 		hoverables.push(portal);
+
+		const doorway = buildOpenDoorway(DOOR_WIDTH, DOOR_HEIGHT, 'hallway', {
+			wall: matWall,
+			floor: matFloor,
+			wood: matShelf,
+			trim: matTrim
+		});
+		doorway.position.copy(info.center);
+		doorway.rotation.y = Math.atan2(info.normal.x, info.normal.z);
+		roomGroup.add(doorway);
 
 		const labelWidth = DOOR_WIDTH - 0.24;
 		const label = new THREE.Mesh(
@@ -1406,7 +1400,6 @@
 				hovered.userData.spineMat.emissiveIntensity = 0;
 				hovered.material = hovered.userData.baseMaterial ?? hovered.material;
 			}
-			if (hovered.userData.type === 'portal') hovered.material = matPortal;
 			if (hovered.userData.type === 'document') hovered.userData.cover.emissiveIntensity = 0;
 		}
 
@@ -1419,7 +1412,6 @@
 				const { title, wall, shelf, volume } = hovered.userData;
 				hoverText = `“${title}” — Wall ${wall}, Shelf ${shelf}, Volume ${volume}`;
 			} else if (hovered.userData.type === 'portal') {
-				hovered.material = matPortalHover;
 				hoverText = `${hovered.userData.label} · ${touchControls ? 'Tap to enter' : 'Click or press E'}`;
 			} else if (hovered.userData.type === 'document') {
 				hovered.userData.cover.emissive.setHex(0x6a410f);

@@ -13,12 +13,13 @@ import {
 	type HallSide
 } from './hallway';
 import { fnv1a, mulberry32 } from './random';
+import { buildOpenDoorway } from './open-doorway';
 
 const SIDES = [-1, 1] as const;
 const WALL_DEPTH = 0.18;
 const FRAME_DEPTH = 0.14;
 const DOOR_WIDTH = 3;
-const DOOR_HEIGHT = 3.24;
+const DOOR_HEIGHT = 2.83;
 const STAIR_ENTRY_HEIGHT = HALL_HEIGHT - 0.65;
 const STAIR_TREADS = Math.ceil(FLOOR_RISE / 0.16);
 
@@ -144,12 +145,22 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 
 		const mesh = new THREE.Mesh(portalGeometry, portal);
 		mesh.position.set(0, DOOR_HEIGHT / 2, z);
+		mesh.scale.y = (DOOR_HEIGHT - 0.08) / portalGeometry.parameters.height;
 		const rotation = end === 1 ? Math.PI : 0;
 		mesh.rotation.y = rotation;
 		group.add(mesh);
 		portals.push({ end, mesh });
+		const doorway = buildOpenDoorway(DOOR_WIDTH, DOOR_HEIGHT, 'reading-room', {
+			wall,
+			floor,
+			wood,
+			trim
+		});
+		doorway.position.z = z;
+		doorway.rotation.y = end === 1 ? 0 : Math.PI;
+		group.add(doorway);
 		const target = end === 1 ? address.q + 1n : address.q;
-		label(`HEX Q ${formatCoordinate(target)}`, 2, [0, 2.94, z - end * 0.02], rotation);
+		label(`READING ROOM Q ${formatCoordinate(target)}`, 1.7, [0, 3.09, z - end * 0.147], rotation);
 	}
 
 	function addStairWing(side: HallSide, direction: HallSide) {
