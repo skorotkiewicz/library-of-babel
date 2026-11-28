@@ -23,7 +23,7 @@
 	import { createRoomAudio } from '$lib/room-audio.svelte';
 	import { HALL_HALF_LENGTH, moveInHallway, type HallSide } from '$lib/hallway';
 	import { buildHallwayScene } from '$lib/hallway-scene';
-	import { buildClosedDoorway } from '$lib/closed-doorway';
+	import { buildClosedDoorway, JAMB_REVEAL } from '$lib/closed-doorway';
 	import { roomGazette, roomWelcomeNote, type TableDocumentKind } from '$lib/room-papers';
 	import { createTableDocument, type TableDocumentHit } from '$lib/table-documents';
 	import {
@@ -91,6 +91,7 @@
 		type: 'portal';
 		side: number;
 		label: string;
+		woodwork: THREE.Mesh[];
 	};
 
 	type Hoverable = THREE.Mesh & {
@@ -222,6 +223,7 @@
 	let matSconceBrass!: THREE.MeshStandardMaterial;
 	let matSconceShade!: THREE.MeshStandardMaterial;
 	let doorTargetMaterial!: THREE.MeshBasicMaterial;
+	let highlightedDoorWood!: THREE.MeshStandardMaterial;
 	let matPaperEdge!: THREE.MeshStandardMaterial;
 	let bookGeometry!: THREE.BoxGeometry;
 	let shelfGeometry!: THREE.BoxGeometry;
@@ -339,6 +341,7 @@
 		wallGeometry?.dispose();
 		trimGeometry?.dispose();
 		portalGeometry?.dispose();
+		highlightedDoorWood?.dispose();
 		renderer?.dispose();
 		renderer?.domElement.remove();
 	});
@@ -411,6 +414,10 @@
 			roughness: 0.66,
 			metalness: 0.05
 		});
+		highlightedDoorWood = matShelf.clone();
+		highlightedDoorWood.color.multiplyScalar(1.16);
+		highlightedDoorWood.emissive.setHex(0x4a2f1b);
+		highlightedDoorWood.emissiveIntensity = 0.08;
 		matTrim = new THREE.MeshStandardMaterial({ color: 0xc99a52, roughness: 0.42, metalness: 0.55 });
 		matRug = new THREE.MeshStandardMaterial({ map: rugTexture(), roughness: 0.95 });
 		matLampGlass = new THREE.MeshStandardMaterial({
@@ -786,10 +793,10 @@
 		});
 		const { normal } = sideInfo(0);
 		hall.group.rotation.y = Math.atan2(normal.x, normal.z);
-		for (const { end, mesh } of hall.portals) {
+		for (const { end, mesh, woodwork } of hall.portals) {
 			const side = end === 1 ? 0 : 3;
 			const portal = mesh as Hoverable;
-			portal.userData = { type: 'portal', side, label: portalLabel(side) };
+			portal.userData = { type: 'portal', side, label: portalLabel(side), woodwork };
 			hoverables.push(portal);
 		}
 		selectionBlockers.push(...hall.blockers);
@@ -807,13 +814,10 @@
 	}
 
 	function buildPassage(info: (typeof sides)[number], index: number) {
-		const halfRest = (info.len - DOOR_WIDTH) / 2;
-		const leftCenter = info.center
-			.clone()
-			.addScaledVector(info.dir, -(DOOR_WIDTH / 2 + halfRest / 2));
-		const rightCenter = info.center
-			.clone()
-			.addScaledVector(info.dir, DOOR_WIDTH / 2 + halfRest / 2);
+		const wallStart = DOOR_WIDTH / 2 + JAMB_REVEAL;
+		const halfRest = info.len / 2 - wallStart;
+		const leftCenter = info.center.clone().addScaledVector(info.dir, -(wallStart + halfRest / 2));
+		const rightCenter = info.center.clone().addScaledVector(info.dir, wallStart + halfRest / 2);
 
 		for (const center of [leftCenter, rightCenter]) {
 			const panel = new THREE.Mesh(wallGeometry, matWall);
@@ -826,7 +830,7 @@
 		}
 
 		const lintel = new THREE.Mesh(wallGeometry, matWall);
-		lintel.scale.set(DOOR_WIDTH, (WALL_HEIGHT - DOOR_HEIGHT) / WALL_HEIGHT, 1);
+		lintel.scale.set(2 * wallStart, (WALL_HEIGHT - DOOR_HEIGHT) / WALL_HEIGHT, 1);
 		putBox(lintel, info.center, info.dir, (WALL_HEIGHT + DOOR_HEIGHT) / 2);
 		lintel.castShadow = true;
 		roomGroup.add(lintel);
@@ -867,18 +871,15 @@
 		portal.position.copy(info.center).addScaledVector(info.inward, 0.12);
 		portal.position.y = DOOR_HEIGHT / 2;
 		orientAlong(portal, info.dir);
-		portal.userData = { type: 'portal', side: index, label: portalLabel(index) };
-		roomGroup.add(portal);
-		hoverables.push(portal);
-
-		const doorway = buildClosedDoorway(DOOR_WIDTH, DOOR_HEIGHT, {
+		const { group: doorway, woodwork } = buildClosedDoorway(DOOR_WIDTH, DOOR_HEIGHT, {
 			wood: matShelf,
-			panel: matFloor,
 			trim: matTrim
 		});
 		doorway.position.copy(info.center);
 		doorway.rotation.y = Math.atan2(info.normal.x, info.normal.z);
-		roomGroup.add(doorway);
+		portal.userData = { type: 'portal', side: index, label: portalLabel(index), woodwork };
+		roomGroup.add(doorway, portal);
+		hoverables.push(portal);
 
 		const labelWidth = DOOR_WIDTH - 0.24;
 		const label = new THREE.Mesh(
@@ -1405,6 +1406,9 @@
 				hovered.userData.spineMat.emissiveIntensity = 0;
 				hovered.material = hovered.userData.baseMaterial ?? hovered.material;
 			}
+			if (hovered.userData.type === 'portal') {
+				for (const piece of hovered.userData.woodwork) piece.material = matShelf;
+			}
 			if (hovered.userData.type === 'document') hovered.userData.cover.emissiveIntensity = 0;
 		}
 
@@ -1417,6 +1421,7 @@
 				const { title, wall, shelf, volume } = hovered.userData;
 				hoverText = `“${title}” — Wall ${wall}, Shelf ${shelf}, Volume ${volume}`;
 			} else if (hovered.userData.type === 'portal') {
+				for (const piece of hovered.userData.woodwork) piece.material = highlightedDoorWood;
 				hoverText = `${hovered.userData.label} · ${touchControls ? 'Tap to enter' : 'Click or press E'}`;
 			} else if (hovered.userData.type === 'document') {
 				hovered.userData.cover.emissive.setHex(0x6a410f);

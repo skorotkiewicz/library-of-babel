@@ -13,7 +13,7 @@ import {
 	type HallSide
 } from './hallway';
 import { fnv1a, mulberry32 } from './random';
-import { buildClosedDoorway } from './closed-doorway';
+import { buildClosedDoorway, JAMB_REVEAL } from './closed-doorway';
 
 const SIDES = [-1, 1] as const;
 const WALL_DEPTH = 0.18;
@@ -40,7 +40,7 @@ type HallwaySceneOptions = {
 export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 	const { wall, floor, wood, trim, shade, portal, portalGeometry, formatCoordinate } = options;
 	const group = new THREE.Group();
-	const portals: { end: HallSide; mesh: THREE.Mesh }[] = [];
+	const portals: { end: HallSide; mesh: THREE.Mesh; woodwork: THREE.Mesh[] }[] = [];
 	const blockers: THREE.Mesh[] = [];
 	const upSide = stairUpSide(address);
 
@@ -121,12 +121,13 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 
 	function addEnd(end: HallSide) {
 		const z = end * HALL_HALF_LENGTH;
-		const jambWidth = HALL_HALF_WIDTH - DOOR_WIDTH / 2;
+		const wallStart = DOOR_WIDTH / 2 + JAMB_REVEAL;
+		const jambWidth = HALL_HALF_WIDTH - wallStart;
 		for (const side of SIDES) {
 			box(
 				wall,
 				[jambWidth, HALL_HEIGHT, WALL_DEPTH],
-				[side * (DOOR_WIDTH / 2 + jambWidth / 2), HALL_HEIGHT / 2, z],
+				[side * (wallStart + jambWidth / 2), HALL_HEIGHT / 2, z],
 				true
 			);
 			box(
@@ -149,15 +150,14 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 		const rotation = end === 1 ? Math.PI : 0;
 		mesh.rotation.y = rotation;
 		group.add(mesh);
-		portals.push({ end, mesh });
-		const doorway = buildClosedDoorway(DOOR_WIDTH, DOOR_HEIGHT, {
+		const { group: doorway, woodwork } = buildClosedDoorway(DOOR_WIDTH, DOOR_HEIGHT, {
 			wood,
-			panel: floor,
 			trim
 		});
 		doorway.position.z = z;
 		doorway.rotation.y = end === 1 ? 0 : Math.PI;
 		group.add(doorway);
+		portals.push({ end, mesh, woodwork });
 		const target = end === 1 ? address.q + 1n : address.q;
 		label(`READING ROOM Q ${formatCoordinate(target)}`, 1.7, [0, 3.09, z - end * 0.147], rotation);
 	}
@@ -181,13 +181,7 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 		const railX = outerX - side * 0.145;
 
 		box(wood, [deckWidth, 0.18, run], [x, centerHeight - 0.177, 0], true, slope);
-		box(
-			wall,
-			[deckWidth, 0.16, run],
-			[x, centerHeight + HALL_HEIGHT, 0],
-			true,
-			slope
-		);
+		box(wall, [deckWidth, 0.16, run], [x, centerHeight + HALL_HEIGHT, 0], true, slope);
 		for (const wallX of [outerX, innerWallX]) {
 			box(
 				wall,
