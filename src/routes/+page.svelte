@@ -9,6 +9,7 @@
 	const WALL_HEIGHT = 6.2;
 	const DOOR_WIDTH = 3.0;
 	const DOOR_HEIGHT = 3.24;
+	const EYE_HEIGHT = 1.65;
 	const PLAY_KEYS = [
 		'w',
 		'a',
@@ -292,6 +293,8 @@
 	let hovered: Hoverable | null = null;
 	let yaw = Math.PI;
 	let pitch = 0;
+	let bob = 0;
+	let reducedMotion = false;
 	let frameId = 0;
 	let lastFrame: number | undefined;
 	let pointerGesture: { id: number; x: number; y: number; distance: number } | undefined;
@@ -331,6 +334,7 @@
 		renderer.domElement.addEventListener('pointerup', endLookDrag);
 		renderer.domElement.addEventListener('pointercancel', cancelLookDrag);
 		touchControls = window.matchMedia('(any-pointer: coarse)').matches;
+		reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 		window.addEventListener('blur', clearMovement);
 		document.addEventListener('pointerlockchange', handleLookLock);
 		document.addEventListener('pointerlockerror', lookCaptureFailed);
@@ -388,7 +392,7 @@
 		scene.fog = new THREE.FogExp2(0x1a1009, 0.022);
 
 		camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 280);
-		camera.position.set(0, 1.65, 3);
+		camera.position.set(0, EYE_HEIGHT, 3);
 		camera.rotation.order = 'YXZ';
 
 		renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -964,6 +968,7 @@
 	function makeRoom(q: bigint, r: bigint) {
 		currentRoom = { q, r };
 		clearRoom();
+		bob = 0;
 		saveLastRoom(currentRoom);
 		if (audioStatus === 'on') transitionRoomAudio(currentRoom);
 
@@ -1493,15 +1498,28 @@
 			Number(pressed('w') || pressed('arrowup')) - Number(pressed('s') || pressed('arrowdown'));
 		const sideways =
 			Number(pressed('d') || pressed('arrowright')) - Number(pressed('a') || pressed('arrowleft'));
-		if ((!forward && !sideways) || !dt) return;
-		const speed = ((keys.has('shift') ? 7.5 : 4.0) * dt) / Math.hypot(forward, sideways);
+		const moving = forward !== 0 || sideways !== 0;
+		const sprinting = moving && pressed('shift');
+		if (!moving || !dt) {
+			camera.position.y = THREE.MathUtils.damp(camera.position.y, EYE_HEIGHT, 15, dt);
+			return;
+		}
+		const speed = ((sprinting ? 5.2 : 3.1) * dt) / Math.hypot(forward, sideways);
 		const sin = Math.sin(yaw),
 			cos = Math.cos(yaw);
 		const { position, crossing } = roomNavigator.move(camera.position, {
 			x: (-sin * forward + cos * sideways) * speed,
 			z: (-cos * forward - sin * sideways) * speed
 		});
-		camera.position.set(position.x, 1.65, position.z);
+		const traveled = Math.hypot(position.x - camera.position.x, position.z - camera.position.z);
+		bob += traveled * 2.2;
+		const height =
+			traveled > 0.001 && !reducedMotion ? EYE_HEIGHT + Math.sin(bob) * 0.04 : EYE_HEIGHT;
+		camera.position.set(
+			position.x,
+			THREE.MathUtils.damp(camera.position.y, height, 20, dt),
+			position.z
+		);
 		if (crossing) enterNeighbor(crossing.side, crossing.along);
 	}
 
@@ -1514,7 +1532,7 @@
 		makeRoom(nextQ, nextR);
 		camera.position.copy(info.normal).multiplyScalar(-(APOTHEM - 1.3));
 		camera.position.addScaledVector(info.dir, along ?? 0);
-		camera.position.y = 1.65;
+		camera.position.y = EYE_HEIGHT;
 		if (along === undefined) {
 			yaw = Math.atan2(-info.normal.x, -info.normal.z);
 			pitch = 0;
@@ -1527,7 +1545,7 @@
 
 	function jumpToRoom(q: bigint, r: bigint) {
 		makeRoom(q, r);
-		camera.position.set(0, 1.65, 3);
+		camera.position.set(0, EYE_HEIGHT, 3);
 		yaw = Math.PI;
 		pitch = 0;
 		updateCameraRotation();
@@ -2731,6 +2749,10 @@
 							<div>
 								<dt>Move</dt>
 								<dd>WASD or arrows</dd>
+							</div>
+							<div>
+								<dt>Sprint</dt>
+								<dd>Hold Shift while moving</dd>
 							</div>
 							<div>
 								<dt>Look</dt>
