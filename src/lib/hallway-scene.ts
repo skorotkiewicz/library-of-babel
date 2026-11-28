@@ -165,6 +165,10 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 	function addStairWing(side: HallSide, direction: HallSide) {
 		const x = side * (HALL_HALF_WIDTH + STAIR_WIDTH / 2);
 		const outerX = side * (HALL_HALF_WIDTH + STAIR_WIDTH);
+		// Keep the sloped stair surfaces behind the flat hallway wall.
+		const recess = 0.02;
+		const deckWidth = STAIR_WIDTH - 2 * recess;
+		const innerWallX = side * (HALL_HALF_WIDTH + WALL_DEPTH / 2 + recess);
 		const run = STAIR_RAMP_END * 2;
 		const rise = direction * FLOOR_RISE;
 		const slope = FLOOR_RISE / run;
@@ -176,15 +180,15 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 		const entryZ = entryEnd * (STAIR_RAMP_END + landingDepth / 2);
 		const railX = outerX - side * 0.145;
 
-		box(wood, [STAIR_WIDTH, 0.18, run], [x, centerHeight - 0.177, 0], true, slope);
+		box(wood, [deckWidth, 0.18, run], [x, centerHeight - 0.177, 0], true, slope);
 		box(
 			wall,
-			[STAIR_WIDTH + WALL_DEPTH, 0.16, run],
+			[deckWidth, 0.16, run],
 			[x, centerHeight + HALL_HEIGHT, 0],
 			true,
 			slope
 		);
-		for (const wallX of [outerX, side * HALL_HALF_WIDTH]) {
+		for (const wallX of [outerX, innerWallX]) {
 			box(
 				wall,
 				[WALL_DEPTH, HALL_HEIGHT, run],
@@ -195,7 +199,7 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 		}
 
 		const treads = new THREE.InstancedMesh(
-			new THREE.BoxGeometry(STAIR_WIDTH, stepRise + 0.054, depth + 0.01),
+			new THREE.BoxGeometry(deckWidth, stepRise + 0.054, depth + 0.01),
 			floor,
 			STAIR_TREADS
 		);
@@ -213,12 +217,13 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 		for (const end of SIDES) {
 			const y = end === entryEnd ? 0 : rise;
 			const z = end * (STAIR_RAMP_END + landingDepth / 2);
-			box(floor, [STAIR_WIDTH, 0.15, landingDepth], [x, y - 0.075, z], true);
-			box(wall, [STAIR_WIDTH + WALL_DEPTH, 0.16, landingDepth], [x, y + HALL_HEIGHT, z], true);
+			const landingWidth = end === entryEnd ? STAIR_WIDTH : deckWidth;
+			box(floor, [landingWidth, 0.15, landingDepth], [x, y - 0.075, z], true);
+			box(wall, [deckWidth, 0.16, landingDepth], [x, y + HALL_HEIGHT, z], true);
 			box(wall, [WALL_DEPTH, HALL_HEIGHT, landingDepth], [outerX, y + HALL_HEIGHT / 2, z], true);
 			box(
 				wall,
-				[STAIR_WIDTH + WALL_DEPTH, HALL_HEIGHT, WALL_DEPTH],
+				[deckWidth, HALL_HEIGHT, WALL_DEPTH],
 				[x, y + HALL_HEIGHT / 2, end * STAIR_LANDING_EDGE],
 				true
 			);
