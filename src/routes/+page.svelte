@@ -1334,7 +1334,7 @@
 				hoverText = `“${title}” — Wall ${wall}, Shelf ${shelf}, Volume ${volume}`;
 			} else if (hovered.userData.type === 'portal') {
 				hovered.material = matPortalHover;
-				hoverText = `${hovered.userData.label} · ${touchControls ? 'Walk through or tap' : 'Walk through or press E'}`;
+				hoverText = `${hovered.userData.label} · ${touchControls ? 'Tap to enter' : 'Click or press E'}`;
 			} else if (hovered.userData.type === 'document') {
 				hovered.userData.cover.emissive.setHex(0x6a410f);
 				hovered.userData.cover.emissiveIntensity = 0.65;
@@ -1351,7 +1351,7 @@
 		const first = raycaster.intersectObjects(hoverables, false)[0];
 		if (!first) return null;
 		const target = first.object as Hoverable;
-		if (target.userData.type === 'portal' && first.distance > 3.2) return null;
+		// if (target.userData.type === 'portal' && first.distance > 3.2) return null;
 		if (target.userData.type === 'document' && first.distance > 3.5) return null;
 		const obstruction = raycaster.intersectObjects(selectionBlockers, false)[0];
 		return obstruction && obstruction.distance + 0.01 < first.distance ? null : target;
