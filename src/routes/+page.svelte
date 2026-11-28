@@ -3,6 +3,7 @@
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import * as THREE from 'three';
 	import BookReader from '$lib/BookReader.svelte';
+	import LibrarySearchOptions from '$lib/LibrarySearchOptions.svelte';
 	import RoomChat, { type ChatMessage } from '$lib/RoomChat.svelte';
 	import StartMenu from '$lib/StartMenu.svelte';
 	import {
@@ -13,6 +14,7 @@
 		SHELVES_PER_WALL,
 		VOLUMES_PER_SHELF,
 		type Book,
+		type LibrarySearchMode,
 		type Room
 	} from '$lib/books';
 	import { clamp } from '$lib/numbers';
@@ -135,13 +137,18 @@
 	let startR = $state('0');
 	let playerName = $state('');
 	let currentRoom = $state<Room>({ q: 0n, r: 0n });
-	let bookSession = $state<{ book: Book; page: number; search: string } | null>(null);
+	let bookSession = $state<{
+		book: Book;
+		page: number;
+		search: string;
+		searchOffset?: number;
+	} | null>(null);
 	let bookOpen = $derived(bookSession !== null);
 	let jumpOpen = $state(false);
 	let jumpQ = $state('0');
 	let jumpR = $state('0');
 	let librarySearchQuery = $state('');
-	let exactMatch = $state(false);
+	let librarySearchMode = $state<LibrarySearchMode>('characters');
 	let librarySearchStatus = $state('');
 	let hoverText = $state('');
 	let hoverVisible = $state(false);
@@ -1329,10 +1336,10 @@
 		else if (target?.userData.type === 'portal') enterNeighbor(target.userData.side);
 	}
 
-	function openBook(book: Book, page = 1, search = '') {
+	function openBook(book: Book, page = 1, search = '', searchOffset: number | undefined = undefined) {
 		releaseLookLock();
 		keys.clear();
-		bookSession = { book, page, search };
+		bookSession = { book, page, search, searchOffset };
 	}
 
 	function closeModals() {
@@ -1385,7 +1392,7 @@
 		}
 
 		try {
-			const result = findTextInLibrary(normalized.text, exactMatch);
+			const result = findTextInLibrary(normalized.text, librarySearchMode);
 			librarySearchQuery = normalized.text;
 			librarySearchStatus = '';
 			if (startOpen) {
@@ -1395,12 +1402,10 @@
 				connectRealtime();
 			}
 			jumpToRoom(result.book.q, result.book.r);
-			openBook(
-				result.book,
-				result.page,
-				normalized.text.length <= PAGE_COLUMN_COUNT ? normalized.text : ''
-			);
-			showToast('Found passage at line 1, column 1.');
+			openBook(result.book, result.page, normalized.text, result.offset);
+			const line = Math.floor(result.offset / PAGE_COLUMN_COUNT) + 1;
+			const column = (result.offset % PAGE_COLUMN_COUNT) + 1;
+			showToast(`Found passage at line ${line}, column ${column}.`);
 		} catch (error) {
 			librarySearchStatus = error instanceof Error ? error.message : 'Library search failed.';
 		}
@@ -1806,7 +1811,7 @@
 			bind:r={startR}
 			bind:playerName
 			bind:query={librarySearchQuery}
-			bind:exactMatch
+			bind:searchMode={librarySearchMode}
 			searchStatus={librarySearchStatus}
 			{realtimeEnabled}
 			onEnter={enterLibrary}
@@ -1868,10 +1873,7 @@
 								bind:value={librarySearchQuery}
 								autocomplete="off"
 							/>
-							<label class="exact-match-option">
-								<input type="checkbox" bind:checked={exactMatch} />
-								Exact match
-							</label>
+							<LibrarySearchOptions bind:mode={librarySearchMode} />
 							<button type="submit" disabled={!canSearchLibrary}>Search all</button>
 							{#if librarySearchStatus}
 								<div class="small search-result-status" role="status">{librarySearchStatus}</div>
@@ -1981,6 +1983,7 @@
 				book={bookSession.book}
 				initialPage={bookSession.page}
 				initialSearch={bookSession.search}
+				initialSearchOffset={bookSession.searchOffset}
 				onClose={closeModals}
 			/>
 		{/key}
@@ -2138,13 +2141,6 @@
 	.library-search-input {
 		width: 100%;
 		min-width: 0;
-	}
-
-	:global(.library-shell .exact-match-option) {
-		display: flex;
-		align-items: center;
-		gap: 7px;
-		accent-color: var(--gold);
 	}
 
 	:global(.library-shell .search-result-status) {

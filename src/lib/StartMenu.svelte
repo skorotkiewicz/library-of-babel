@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import type { LibrarySearchMode } from './books';
+	import LibrarySearchOptions from './LibrarySearchOptions.svelte';
 
 	let {
 		q = $bindable(),
 		r = $bindable(),
 		playerName = $bindable(),
 		query = $bindable(),
-		exactMatch = $bindable(),
+		searchMode = $bindable(),
 		searchStatus,
 		realtimeEnabled,
 		onEnter,
@@ -16,7 +18,7 @@
 		r: string;
 		playerName: string;
 		query: string;
-		exactMatch: boolean;
+		searchMode: LibrarySearchMode;
 		searchStatus: string;
 		realtimeEnabled: boolean;
 		onEnter: () => void;
@@ -71,10 +73,7 @@
 						Passage text
 						<input type="search" bind:value={query} autocomplete="off" />
 					</label>
-					<label class="exact-match-option">
-						<input type="checkbox" bind:checked={exactMatch} />
-						Exact match
-					</label>
+					<LibrarySearchOptions bind:mode={searchMode} />
 					<button class="primary-action" type="submit" disabled={!canSearchLibrary}
 						>Find and open book</button
 					>
@@ -166,7 +165,7 @@
 
 	.start-menu,
 	.start-fields,
-	.start-fields label:not(.exact-match-option),
+	.start-fields label,
 	.start-coordinates {
 		display: grid;
 		gap: 10px;
@@ -176,7 +175,7 @@
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 
-	.start-fields input:not([type='checkbox']) {
+	.start-fields input {
 		width: 100%;
 		min-width: 0;
 	}

@@ -1,3 +1,4 @@
+import { generate as randomWords } from 'random-words';
 import { clamp, parseIntSafe } from './numbers';
 import { fnv1a, mulberry32 } from './random';
 
@@ -35,6 +36,8 @@ export type Book = Room & {
 	volume: number;
 	title: string;
 };
+
+export type LibrarySearchMode = 'characters' | 'exact' | 'words';
 
 type LibrarySearchResult = {
 	book: Book;
@@ -88,22 +91,52 @@ function pageAddressIndex(book: Book, page: number) {
 	return (roomIndex * PAGES_PER_ROOM + bookPageIndex) % PAGE_SPACE;
 }
 
-export function findTextInLibrary(text: string, exactMatch = false): LibrarySearchResult {
-	const pageText = exactMatch ? text.padEnd(PAGE_SYMBOL_COUNT, ' ') : text;
+export function findTextInLibrary(text: string, mode: LibrarySearchMode = 'characters') {
+	const spare = PAGE_SYMBOL_COUNT - text.length;
+	const offset = mode === 'exact' ? 0 : searchOffset(text, spare);
+	const pageText = buildSearchPage(text, mode, offset, spare);
 	const pageState = encodeSearchPageState(pageText);
-	const addressIndex = invertPageState(pageState);
-	return decodePageAddress(addressIndex);
+	return { ...decodePageAddress(invertPageState(pageState)), offset };
 }
 
-function encodeSearchPageState(text: string) {
+function searchOffset(text: string, spare: number) {
+	if (spare < 2) return 0;
+	const margin = Math.max(1, Math.floor(spare / 4));
+	const random = mulberry32(fnv1a(`${text}|search-offset`));
+	return margin + Math.floor(random() * (spare - 2 * margin + 1));
+}
+
+function buildSearchPage(text: string, mode: LibrarySearchMode, offset: number, spare: number) {
+	if (mode === 'exact') return text.padEnd(PAGE_SYMBOL_COUNT, ' ');
+	if (mode === 'words') {
+		const suffixLength = spare - offset;
+		const prefix = offset ? wordPadding(offset - 1, `${text}|before`) + ' ' : '';
+		const suffix = suffixLength ? ' ' + wordPadding(suffixLength - 1, `${text}|after`) : '';
+		return prefix + text + suffix;
+	}
+
 	const random = mulberry32(fnv1a(`${text}|search-fill`));
+	const filler = Array.from(
+		{ length: spare },
+		() => ALPHABET[Math.floor(random() * ALPHABET.length)]
+	).join('');
+	return filler.slice(0, offset) + text + filler.slice(offset);
+}
+
+function wordPadding(length: number, seed: string) {
+	if (length === 0) return '';
+	const words = randomWords({ exactly: Math.ceil(length / 2), minLength: 2, join: ' ', seed });
+	if (words.length <= length) return words.padEnd(length, ' ');
+	const end = words[length] === ' ' ? length : words.lastIndexOf(' ', length - 1);
+	return words.slice(0, Math.max(0, end)).padEnd(length, ' ');
+}
+
+function encodeSearchPageState(pageText: string) {
 	let state = 0n;
 	let place = 1n;
 
 	for (let position = 0; position < PAGE_SYMBOL_COUNT; position++) {
-		const character =
-			position < text.length ? text[position] : ALPHABET[Math.floor(random() * ALPHABET.length)];
-		const index = BigInt(ALPHABET.indexOf(character));
+		const index = BigInt(ALPHABET.indexOf(pageText[position]));
 		state += index * place;
 		place *= PAGE_RADIX;
 	}

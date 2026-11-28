@@ -4,6 +4,7 @@
 		bookAddressString,
 		compactBookAddressString,
 		generatePageText,
+		PAGE_COLUMN_COUNT,
 		PAGES_PER_VOLUME,
 		type Book
 	} from './books';
@@ -13,11 +14,13 @@
 		book: currentBook,
 		initialPage,
 		initialSearch,
+		initialSearchOffset,
 		onClose
 	}: {
 		book: Book;
 		initialPage: number;
 		initialSearch: string;
+		initialSearchOffset?: number;
 		onClose: () => void;
 	} = $props();
 
@@ -51,18 +54,18 @@
 	onMount(() => {
 		currentBookPage = initialPage;
 		searchQuery = initialSearch;
-		renderPage();
+		renderPage(initialSearchOffset);
 		closeBookButton?.focus();
 	});
 
-	function renderPage() {
+	function renderPage(searchOffset: number | undefined = undefined) {
 		copyStatus = '';
 		manualAddress = '';
 		currentBookPage = clamp(parseIntSafe(currentBookPage, 1), 1, PAGES_PER_VOLUME);
 		currentPageText = generatePageText(currentBook, currentBookPage);
 		activeSearchMatch = -1;
 		const hasSearch = searchQuery.length > 0;
-		renderSearchHighlights(hasSearch);
+		renderSearchHighlights(hasSearch, searchOffset);
 		if (!hasSearch || searchMatches.length === 0) {
 			void tick().then(() => {
 				if (bookModalMain) bookModalMain.scrollTop = 0;
@@ -70,25 +73,41 @@
 		}
 	}
 
-	function findTextMatches(text: string, query: string) {
+	function findTextMatches(text: string, query: string, searchOffset: number | undefined) {
 		if (!query) return [];
-		const haystack = text.toLowerCase();
+		const haystack = text.replaceAll('\n', '').toLowerCase();
 		const needle = query.toLowerCase();
+		const preferred =
+			searchOffset !== undefined && haystack.startsWith(needle, searchOffset)
+				? searchOffset
+				: Infinity;
 		const matches: TextMatch[] = [];
 		let start = 0;
 
 		while (start < haystack.length) {
-			const index = haystack.indexOf(needle, start);
+			let index = haystack.indexOf(needle, start);
 			if (index === -1) break;
-			matches.push({ start: index, end: index + needle.length });
+			if (index < preferred && preferred < index + needle.length) index = preferred;
+			matches.push({
+				start: pageTextIndex(index),
+				end: pageTextIndex(index + needle.length - 1) + 1
+			});
 			start = index + Math.max(needle.length, 1);
 		}
 
 		return matches;
 	}
 
-	function renderSearchHighlights(scrollToMatch = false) {
-		searchMatches = findTextMatches(currentPageText, searchQuery);
+	function pageTextIndex(offset: number) {
+		return offset + Math.floor(offset / PAGE_COLUMN_COUNT);
+	}
+
+	function renderSearchHighlights(scrollToMatch = false, searchOffset: number | undefined = undefined) {
+		searchMatches = findTextMatches(currentPageText, searchQuery, searchOffset);
+		if (searchOffset !== undefined) {
+			const target = pageTextIndex(searchOffset);
+			activeSearchMatch = searchMatches.findIndex(({ start }) => start === target);
+		}
 		if (searchMatches.length === 0) activeSearchMatch = -1;
 		if (searchMatches.length > 0 && activeSearchMatch === -1) activeSearchMatch = 0;
 		if (activeSearchMatch >= searchMatches.length) activeSearchMatch = 0;
