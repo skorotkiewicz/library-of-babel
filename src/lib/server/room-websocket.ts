@@ -106,7 +106,7 @@ function joinRoom(client: Client, room: string, name: string) {
 		rooms.set(room, members);
 	}
 	members.add(client.id);
-	const guests = rememberGuest(room, name);
+	const guests = room.startsWith('hall-v1:') ? [] : rememberGuest(room, name);
 
 	const users = [...members]
 		.map((id) => clients.get(id))
@@ -123,7 +123,7 @@ function joinRoom(client: Client, room: string, name: string) {
 		guests
 	});
 	broadcast(room, { type: 'user_joined', user: snapshotClient(client) }, client.id);
-	broadcast(room, { type: 'guestbook', room, guests }, client.id);
+	if (guests.length) broadcast(room, { type: 'guestbook', room, guests }, client.id);
 }
 
 function rememberGuest(room: string, name: string) {
@@ -162,7 +162,7 @@ function removeClient(client: Client) {
 function updateClientState(client: Client, position: unknown, rotation: unknown) {
 	if (!client.room) return;
 
-	client.position = sanitizePosition(position, client.position);
+	client.position = sanitizePosition(position, client.position, client.room.startsWith('hall-v1:'));
 	client.rotation = sanitizeRotation(rotation, client.rotation);
 	broadcast(client.room, { type: 'user_state', user: snapshotClient(client) }, client.id);
 }
@@ -218,11 +218,11 @@ function sanitizeName(value: unknown) {
 	return name || 'Reader';
 }
 
-function sanitizePosition(value: unknown, fallback: Position): Position {
+function sanitizePosition(value: unknown, fallback: Position, hallway: boolean): Position {
 	if (!isRecord(value)) return fallback;
 	return {
 		x: finiteNumber(value.x, fallback.x, -200, 200),
-		y: finiteNumber(value.y, fallback.y, 0, 8),
+		y: finiteNumber(value.y, fallback.y, hallway ? -8 : 0, 8),
 		z: finiteNumber(value.z, fallback.z, -200, 200)
 	};
 }

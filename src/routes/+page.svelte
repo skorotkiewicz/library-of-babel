@@ -21,6 +21,8 @@
 	import { clamp } from '$lib/numbers';
 	import { fnv1a, mulberry32 } from '$lib/random';
 	import { createRoomAudio } from '$lib/room-audio.svelte';
+	import { HALL_HALF_LENGTH, moveInHallway, type HallSide } from '$lib/hallway';
+	import { buildHallwayScene } from '$lib/hallway-scene';
 	import { roomGazette, roomWelcomeNote, type TableDocumentKind } from '$lib/room-papers';
 	import { createTableDocument, type TableDocumentHit } from '$lib/table-documents';
 	import { createRoomNavigator, movementSeconds, PASSAGE_EXIT_DEPTH } from '$lib/navigation';
@@ -144,6 +146,7 @@
 	let startR = $state('0');
 	let playerName = $state('');
 	let currentRoom = $state<Room>({ q: 0n, r: 0n });
+	let hallway = $state<Room | null>(null);
 	let bookSession = $state<{
 		book: Book;
 		page: number;
@@ -168,11 +171,17 @@
 	let guests = $state<string[]>([]);
 	let activeUsers = $state<RemoteUser[]>([]);
 	let chatMessages = $state<ChatMessage[]>([]);
-	const audio = createRoomAudio(() => currentRoom, showToast);
+	const audio = createRoomAudio(() => hallway ?? currentRoom, showToast);
 
 	let roomAddressText = $derived(
 		`Q ${formatCoordinateCompact(currentRoom.q, 12)} · R ${formatCoordinateCompact(currentRoom.r, 12)}`
 	);
+	let hallwayAddressText = $derived(
+		hallway
+			? `R ${formatCoordinateCompact(hallway.r, 12)} · Q ${formatCoordinateCompact(hallway.q, 12)} → ${formatCoordinateCompact(hallway.q + 1n, 12)}`
+			: ''
+	);
+	let realtimeAreaKey = $derived(roomWireKey(hallway ?? currentRoom, hallway !== null));
 	let gazette = $derived(roomGazette(currentRoom));
 	let hudPanel = $state<'search' | 'tools' | null>(null);
 	let lookLocked = $state(false);
@@ -196,6 +205,7 @@
 	let roomGroup!: THREE.Group;
 	let remoteGroup!: THREE.Group;
 	let chandelierLight!: THREE.PointLight;
+	let roomLights!: THREE.Group;
 	let matFloor!: THREE.MeshStandardMaterial;
 	let matCeil!: THREE.MeshStandardMaterial;
 	let matWall!: THREE.MeshStandardMaterial;
@@ -357,21 +367,23 @@
 		const hemi = new THREE.HemisphereLight(0xffe7c4, 0x2a160a, 1.35);
 		scene.add(hemi);
 
+		roomLights = new THREE.Group();
+		scene.add(roomLights);
 		chandelierLight = new THREE.PointLight(0xffca74, 4.1, 48, 1.6);
 		chandelierLight.position.set(0, 4.55, 0);
 		chandelierLight.castShadow = true;
 		chandelierLight.shadow.autoUpdate = false;
 		chandelierLight.shadow.mapSize.set(1024, 1024);
 		chandelierLight.shadow.bias = -0.0008;
-		scene.add(chandelierLight);
+		roomLights.add(chandelierLight);
 
 		const tableLight = new THREE.PointLight(0xffd9a0, 1.6, 14, 2.0);
 		tableLight.position.set(0, 1.7, 0);
-		scene.add(tableLight);
+		roomLights.add(tableLight);
 
 		const shelfFill = new THREE.PointLight(0xffe0ad, 1.1, 34, 1.35);
 		shelfFill.position.set(0, 2.35, 0);
-		scene.add(shelfFill);
+		roomLights.add(shelfFill);
 
 		matFloor = new THREE.MeshStandardMaterial({
 			map: woodTexture(5, 0x91e10f5a),
@@ -675,8 +687,10 @@
 	}
 
 	function makeRoom(q: bigint, r: bigint) {
+		hallway = null;
 		currentRoom = { q, r };
 		clearRoom();
+		roomLights.visible = true;
 		bob = 0;
 		stepDistance = 0;
 		saveLastRoom(currentRoom);
@@ -762,6 +776,35 @@
 		for (let side = 0; side < 6; side++) buildWall(side, q, r);
 		roomGroup.updateMatrixWorld(true);
 		chandelierLight.shadow.needsUpdate = true;
+	}
+
+	function makeHallway(address: Room) {
+		hallway = address;
+		clearRoom();
+		roomLights.visible = false;
+		audio.transitionRoomAudio(address);
+		const hall = buildHallwayScene(address, {
+			wall: matWall,
+			floor: matFloor,
+			wood: matShelf,
+			trim: matTrim,
+			shade: matSconceShade,
+			portal: matPortal,
+			portalGeometry,
+			createLabelTexture,
+			formatCoordinate: (value) => formatCoordinateCompact(value, 12)
+		});
+		const { normal } = sideInfo(0);
+		hall.group.rotation.y = Math.atan2(normal.x, normal.z);
+		for (const { end, mesh } of hall.portals) {
+			const side = end === 1 ? 0 : 3;
+			const portal = mesh as Hoverable;
+			portal.userData = { type: 'portal', side, label: portalLabel(side) };
+			hoverables.push(portal);
+		}
+		selectionBlockers.push(...hall.blockers);
+		roomGroup.add(hall.group);
+		roomGroup.updateMatrixWorld(true);
 	}
 
 	function buildWall(index: number, q: bigint, r: bigint) {
@@ -985,6 +1028,10 @@
 	}
 
 	function portalLabel(index: number, coordinateLength = 22) {
+		if (hallway) {
+			const q = hallway.q + (index === 0 ? 1n : 0n);
+			return `Room Q ${formatCoordinateCompact(q, coordinateLength)} · R ${formatCoordinateCompact(hallway.r, coordinateLength)}`;
+		}
 		const direction = axialDirections[index];
 		const passageNumber = PASSAGE_SIDES.indexOf(index) + 1;
 		return `Passage ${passageNumber}: ${formatCoordinateCompact(
@@ -1066,6 +1113,7 @@
 			const object = roomGroup.children[roomGroup.children.length - 1];
 			roomGroup.remove(object);
 			object.traverse((node) => {
+				if (node instanceof THREE.InstancedMesh) node.dispose();
 				const mesh = node as THREE.Mesh;
 				if (mesh.geometry && !reusableGeometries.includes(mesh.geometry)) {
 					mesh.geometry.dispose();
@@ -1260,43 +1308,81 @@
 		const speed = ((sprinting ? SPRINT_SPEED : WALK_SPEED) * dt) / Math.hypot(forward, sideways);
 		const sin = Math.sin(yaw),
 			cos = Math.cos(yaw);
-		const { position, crossing } = roomNavigator.move(camera.position, {
+		const delta = {
 			x: (-sin * forward + cos * sideways) * speed,
 			z: (-cos * forward - sin * sideways) * speed
-		});
-		const traveled = Math.hypot(position.x - camera.position.x, position.z - camera.position.z);
+		};
+		if (hallway) {
+			const start = toHallCoordinates(camera.position);
+			const { position, elevation, exit } = moveInHallway(hallway, start, toHallCoordinates(delta));
+			const eyeHeight = walkBob(Math.hypot(position.x - start.x, position.z - start.z), sprinting);
+			placeInHallCoordinates(position.x, position.z, elevation + eyeHeight);
+			if (exit?.kind === 'room') {
+				travelThroughDoor(exit.end === 1 ? 0 : 3, position.x);
+			} else if (exit?.kind === 'floor') {
+				const address = { q: hallway.q, r: hallway.r + BigInt(exit.direction) };
+				makeHallway(address);
+				placeInHallCoordinates(position.x, position.z, eyeHeight);
+				joinRealtimeRoom();
+				sendLocalState(true);
+				showToast(`Floor R ${formatCoordinateCompact(address.r)}`);
+			}
+			return;
+		}
+
+		const { position, crossing } = roomNavigator.move(camera.position, delta);
+		const eyeHeight = walkBob(
+			Math.hypot(position.x - camera.position.x, position.z - camera.position.z),
+			sprinting
+		);
+		camera.position.set(position.x, eyeHeight, position.z);
+		if (crossing) travelThroughDoor(crossing.side, crossing.along);
+	}
+
+	function walkBob(traveled: number, sprinting: boolean) {
 		bob += traveled * 2.2;
 		stepDistance += traveled;
 		if (stepDistance > (sprinting ? 1.6 : 1.9)) {
 			stepDistance = 0;
 			audio.playFootstep(sprinting);
 		}
-		camera.position.set(
-			position.x,
-			EYE_HEIGHT + (reducedMotion ? 0 : Math.sin(bob) * 0.04),
-			position.z
-		);
-		if (crossing) enterNeighbor(crossing.side, crossing.along);
+		return EYE_HEIGHT + (reducedMotion ? 0 : Math.sin(bob) * 0.04);
 	}
 
-	function enterNeighbor(side: number, along: number | undefined = undefined) {
+	function toHallCoordinates(point: { x: number; z: number }) {
+		const { normal, dir } = sideInfo(0);
+		return { x: -dir.x * point.x - dir.z * point.z, z: normal.x * point.x + normal.z * point.z };
+	}
+
+	function placeInHallCoordinates(x: number, z: number, eyeHeight: number) {
+		const { normal, dir } = sideInfo(0);
+		camera.position.set(normal.x * z - dir.x * x, eyeHeight, normal.z * z - dir.z * x);
+	}
+
+	function travelThroughDoor(side: number, offset: number | undefined = undefined) {
 		if (!isPassageSide(side) || !sceneIsActive()) return;
-		const direction = axialDirections[side];
-		const info = sideInfo(side);
-		const nextQ = currentRoom.q + direction.q;
-		const nextR = currentRoom.r + direction.r;
-		makeRoom(nextQ, nextR);
-		camera.position.copy(info.normal).multiplyScalar(-(APOTHEM - 1.3));
-		camera.position.addScaledVector(info.dir, along ?? 0);
-		camera.position.y = EYE_HEIGHT;
-		if (along === undefined) {
-			yaw = Math.atan2(-info.normal.x, -info.normal.z);
+		const end: HallSide = side === 0 ? 1 : -1;
+		const { normal } = sideInfo(0);
+		const eyeHeight = EYE_HEIGHT + (reducedMotion ? 0 : Math.sin(bob) * 0.04);
+		if (hallway) {
+			const { q, r } = hallway;
+			makeRoom(q + (end === 1 ? 1n : 0n), r);
+			placeInHallCoordinates(offset ?? 0, -end * (APOTHEM - 1.3), eyeHeight);
+		} else {
+			const { q, r } = currentRoom;
+			makeHallway({ q: q - (end === -1 ? 1n : 0n), r });
+			placeInHallCoordinates(-end * (offset ?? 0), -end * (HALL_HALF_LENGTH - 0.95), eyeHeight);
+		}
+		if (offset === undefined) {
+			yaw = Math.atan2(-end * normal.x, -end * normal.z);
 			pitch = 0;
 		}
 		updateCameraRotation();
 		joinRealtimeRoom();
 		sendLocalState(true);
-		showToast(`Entered ${roomAddressDisplay({ q: nextQ, r: nextR })}`);
+		showToast(
+			hallway ? `Hallway · ${hallwayAddressText}` : `Entered ${roomAddressDisplay(currentRoom)}`
+		);
 	}
 
 	function jumpToRoom(q: bigint, r: bigint) {
@@ -1362,7 +1448,7 @@
 		camera.updateMatrixWorld();
 		const target = pickTarget(pointer);
 		if (target?.userData.type === 'book') openBook(target.userData);
-		else if (target?.userData.type === 'portal') enterNeighbor(target.userData.side);
+		else if (target?.userData.type === 'portal') travelThroughDoor(target.userData.side);
 		else if (target?.userData.type === 'document') {
 			releaseLookLock();
 			documentOpen = target.userData.kind;
@@ -1404,8 +1490,9 @@
 	function openJumpModal() {
 		releaseLookLock();
 		keys.clear();
-		jumpQ = currentRoom.q.toString();
-		jumpR = currentRoom.r.toString();
+		const address = hallway ?? currentRoom;
+		jumpQ = address.q.toString();
+		jumpR = address.r.toString();
 		jumpOpen = true;
 		void tick().then(() => jumpInput?.focus());
 	}
@@ -1455,8 +1542,10 @@
 		try {
 			const response = await fetch('/babel-ws', { method: 'HEAD', cache: 'no-store' });
 			if (destroyed || response.headers.get('X-Babel-WebSocket') !== 'enabled') return;
-			addTableDocument('guestbook', roomAddressText);
-			roomGroup.updateMatrixWorld(true);
+			if (!hallway) {
+				addTableDocument('guestbook', roomAddressText);
+				roomGroup.updateMatrixWorld(true);
+			}
 			realtimeEnabled = true;
 			connectRealtime();
 		} catch {
@@ -1516,7 +1605,7 @@
 		if (wsStatus !== 'online') return;
 		sendRealtime({
 			type: 'join',
-			room: roomWireKey(currentRoom),
+			room: realtimeAreaKey,
 			name: normalizedPlayerName()
 		});
 	}
@@ -1559,7 +1648,7 @@
 		}
 
 		if (message.type === 'welcome') {
-			if (message.room !== roomWireKey(currentRoom)) return;
+			if (message.room !== realtimeAreaKey) return;
 			clientId = message.id;
 			clearRemoteUsers();
 			for (const user of message.users) updateRemoteUser(user);
@@ -1569,7 +1658,7 @@
 		}
 
 		if (message.type === 'guestbook') {
-			if (message.room === roomWireKey(currentRoom)) guests = message.guests;
+			if (message.room === realtimeAreaKey) guests = message.guests;
 			return;
 		}
 
@@ -1594,7 +1683,7 @@
 	}
 
 	function updateRemoteUser(user: RemoteUser) {
-		if (user.id === clientId) return;
+		if (user.id === clientId || user.room !== realtimeAreaKey) return;
 		remoteUsersById.set(user.id, user);
 		activeUsers = [...remoteUsersById.values()].sort((a, b) => a.name.localeCompare(b.name));
 
@@ -1699,8 +1788,9 @@
 		return REMOTE_COLORS[fnv1a(id) % REMOTE_COLORS.length];
 	}
 
-	function roomWireKey(room: Room) {
-		return `room-v1:${fnv1a128(`${room.q},${room.r}`)}`;
+	function roomWireKey(room: Room, inHallway: boolean) {
+		const prefix = inHallway ? 'hall-v1' : 'room-v1';
+		return `${prefix}:${fnv1a128(`${room.q},${room.r}`)}`;
 	}
 
 	function fnv1a128(str: string) {
@@ -1876,19 +1966,21 @@
 			<div class="hud">
 				<div class="hud-card">
 					<div class="hud-header">
-						<span class="hud-title">Room</span>
-						<span class="address hud-location" aria-live="polite">{roomAddressText}</span>
+						<span class="hud-title">{hallway ? 'Hallway' : 'Room'}</span>
+						<span class="address hud-location" aria-live="polite">
+							{hallway ? hallwayAddressText : roomAddressText}
+						</span>
 					</div>
 					<div class="hud-actions">
 						<button
 							type="button"
-							aria-label={`Previous room · ${portalLabel(3)}`}
-							onclick={() => enterNeighbor(3)}>← Prev</button
+							aria-label={`Use previous door · ${portalLabel(3)}`}
+							onclick={() => travelThroughDoor(3)}>← Prev</button
 						>
 						<button
 							type="button"
-							aria-label={`Next room · ${portalLabel(0)}`}
-							onclick={() => enterNeighbor(0)}>Next →</button
+							aria-label={`Use next door · ${portalLabel(0)}`}
+							onclick={() => travelThroughDoor(0)}>Next →</button
 						>
 						<button
 							type="button"
