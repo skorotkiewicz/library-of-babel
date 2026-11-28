@@ -1525,6 +1525,7 @@
 				1 - ((event.clientY - rect.top) / rect.height) * 2
 			)
 		);
+		if (!touchControls) requestLookLock();
 	}
 
 	function pressTouch(event: PointerEvent, key: string) {
