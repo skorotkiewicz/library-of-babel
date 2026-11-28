@@ -10,6 +10,7 @@
 	const DOOR_WIDTH = 3.0;
 	const DOOR_HEIGHT = 3.24;
 	const EYE_HEIGHT = 1.65;
+	const MOUSE_LOOK_SPEED = 0.0022;
 	const PLAY_KEYS = [
 		'w',
 		'a',
@@ -221,6 +222,7 @@
 	let chatMessages = $state<ChatMessage[]>([]);
 	let chatDraft = $state('');
 	let audioEnabled = $state(false);
+	let footstepsEnabled = $state(true);
 	let audioStatus = $state<'off' | 'starting' | 'on' | 'unavailable'>('off');
 
 	let roomAddressText = $derived(roomAddressDisplay(currentRoom));
@@ -294,6 +296,7 @@
 	let yaw = Math.PI;
 	let pitch = 0;
 	let bob = 0;
+	let stepDistance = 0;
 	let reducedMotion = false;
 	let frameId = 0;
 	let lastFrame: number | undefined;
@@ -308,6 +311,7 @@
 	let lastStatePayload = '';
 	let audioContext: AudioContext | null = null;
 	let audioMaster: GainNode | null = null;
+	let footstepBuffer: AudioBuffer | null = null;
 	let roomAudioLayer: RoomAudioLayer | null = null;
 
 	onMount(() => {
@@ -391,7 +395,7 @@
 		scene.background = new THREE.Color(0x140d07);
 		scene.fog = new THREE.FogExp2(0x1a1009, 0.022);
 
-		camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 280);
+		camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, 280);
 		camera.position.set(0, EYE_HEIGHT, 3);
 		camera.rotation.order = 'YXZ';
 
@@ -969,6 +973,7 @@
 		currentRoom = { q, r };
 		clearRoom();
 		bob = 0;
+		stepDistance = 0;
 		saveLastRoom(currentRoom);
 		if (audioStatus === 'on') transitionRoomAudio(currentRoom);
 
@@ -1333,7 +1338,7 @@
 	}
 
 	function updateCameraRotation() {
-		pitch = clamp(pitch, -1.25, 1.18);
+		pitch = clamp(pitch, -1.4, 1.4);
 		camera.rotation.y = yaw;
 		camera.rotation.x = pitch;
 	}
@@ -1390,6 +1395,7 @@
 		const key = event.key.toLowerCase();
 		if (key === 'e' && !event.repeat) interact();
 		if (PLAY_KEYS.includes(key)) {
+			if (!event.repeat && audioContext?.state !== 'running') startFootsteps();
 			keys.add(key);
 			event.preventDefault();
 		}
@@ -1406,7 +1412,9 @@
 	}
 
 	function handleMouseMove(event: MouseEvent) {
-		if (sceneIsActive() && lookLocked) turn(event.movementX * 0.0028, event.movementY * 0.0028);
+		if (sceneIsActive() && lookLocked) {
+			turn(event.movementX * MOUSE_LOOK_SPEED, event.movementY * MOUSE_LOOK_SPEED);
+		}
 	}
 
 	let dragged = false;
@@ -1427,7 +1435,8 @@
 		pointerGesture.distance += Math.hypot(dx, dy);
 		if (pointerGesture.distance > 5) {
 			dragged = true;
-			turn(dx * 0.0042, dy * 0.0042);
+			const speed = event.pointerType === 'mouse' ? MOUSE_LOOK_SPEED : 0.0042;
+			turn(dx * speed, dy * speed);
 		}
 	}
 
@@ -1461,6 +1470,7 @@
 
 	function pressTouch(event: PointerEvent, key: string) {
 		if (!sceneIsActive() || event.button !== 0) return;
+		if (audioContext?.state !== 'running') startFootsteps();
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 		touchKeys.set(event.pointerId, key);
 	}
@@ -1500,10 +1510,7 @@
 			Number(pressed('d') || pressed('arrowright')) - Number(pressed('a') || pressed('arrowleft'));
 		const moving = forward !== 0 || sideways !== 0;
 		const sprinting = moving && pressed('shift');
-		if (!moving || !dt) {
-			camera.position.y = THREE.MathUtils.damp(camera.position.y, EYE_HEIGHT, 15, dt);
-			return;
-		}
+		if (!moving || !dt) return;
 		const speed = ((sprinting ? 5.2 : 3.1) * dt) / Math.hypot(forward, sideways);
 		const sin = Math.sin(yaw),
 			cos = Math.cos(yaw);
@@ -1513,11 +1520,14 @@
 		});
 		const traveled = Math.hypot(position.x - camera.position.x, position.z - camera.position.z);
 		bob += traveled * 2.2;
-		const height =
-			traveled > 0.001 && !reducedMotion ? EYE_HEIGHT + Math.sin(bob) * 0.04 : EYE_HEIGHT;
+		stepDistance += traveled;
+		if (stepDistance > (sprinting ? 1.6 : 1.9)) {
+			stepDistance = 0;
+			playFootstep(sprinting);
+		}
 		camera.position.set(
 			position.x,
-			THREE.MathUtils.damp(camera.position.y, height, 20, dt),
+			EYE_HEIGHT + (reducedMotion ? 0 : Math.sin(bob) * 0.04),
 			position.z
 		);
 		if (crossing) enterNeighbor(crossing.side, crossing.along);
@@ -1710,6 +1720,7 @@
 
 	function enterLibrary() {
 		startOpen = false;
+		startFootsteps();
 		savePlayerName(playerName);
 		jumpToRoom(parseRoomCoordinate(startQ), parseRoomCoordinate(startR));
 		connectRealtime();
@@ -1755,6 +1766,7 @@
 			librarySearchStatus = `Found at ${compactBookAddressString(result.book, result.page)}`;
 			if (startOpen) {
 				startOpen = false;
+				startFootsteps();
 				savePlayerName(playerName);
 				connectRealtime();
 			}
@@ -2078,6 +2090,47 @@
 		fadeAudioMaster(ROOM_AUDIO_MASTER_LEVEL, 0.65);
 		transitionRoomAudio(currentRoom);
 		showToast('Room audio on.');
+	}
+
+	function startFootsteps() {
+		if (!footstepsEnabled) return;
+		try {
+			const context = ensureAudioContext();
+			if (context && context.state !== 'running') void context.resume().catch(() => undefined);
+		} catch {
+			// Movement works when a browser cannot create a Web Audio context.
+		}
+	}
+
+	function toggleFootsteps() {
+		footstepsEnabled = !footstepsEnabled;
+		if (footstepsEnabled) startFootsteps();
+	}
+
+	function playFootstep(sprinting: boolean) {
+		const context = audioContext;
+		if (!footstepsEnabled || !context || context.state !== 'running') return;
+		const now = context.currentTime;
+		const duration = 0.12;
+		const step = context.createBufferSource();
+		footstepBuffer ??= createNoiseBuffer(context, duration, Math.random);
+		step.buffer = footstepBuffer;
+		const filter = context.createBiquadFilter();
+		filter.type = 'lowpass';
+		filter.frequency.value = 325;
+		const gain = context.createGain();
+		gain.gain.setValueAtTime((sprinting ? 0.36 : 0.29) * 0.68, now);
+		gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+		step.connect(filter);
+		filter.connect(gain);
+		gain.connect(context.destination);
+		step.onended = () => {
+			step.disconnect();
+			filter.disconnect();
+			gain.disconnect();
+		};
+		step.start(now);
+		step.stop(now + duration);
 	}
 
 	function ensureAudioContext() {
@@ -2416,6 +2469,7 @@
 		if (audioContext && audioContext.state !== 'closed') void audioContext.close();
 		audioContext = null;
 		audioMaster = null;
+		footstepBuffer = null;
 	}
 
 	function disconnectRoomAudioLayer(layer: RoomAudioLayer) {
@@ -2769,6 +2823,9 @@
 						</dl>
 						<div class="row">
 							<button type="button" onclick={() => jumpToRoom(0n, 0n)}>Return to origin</button>
+							<button type="button" aria-pressed={footstepsEnabled} onclick={toggleFootsteps}
+								>Footsteps</button
+							>
 							<button
 								type="button"
 								aria-pressed={touchControls}
