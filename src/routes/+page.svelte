@@ -1154,10 +1154,23 @@
 		roomGroup.add(portal);
 		hoverables.push(portal);
 
-		const label = createTextSprite(portalLabel(index), 0.62);
-		label.position.copy(info.center).addScaledVector(info.inward, 0.48);
-		label.position.y = 3.72;
-		label.userData = { noRay: true, disposeMaterial: true };
+		const labelWidth = DOOR_WIDTH - 0.24;
+		const label = new THREE.Mesh(
+			new THREE.PlaneGeometry(labelWidth, labelWidth / 4),
+			new THREE.MeshBasicMaterial({
+				map: createLabelTexture(portalLabel(index, 12), 0),
+				transparent: true,
+				depthWrite: false
+			})
+		);
+		putBox(
+			label,
+			info.center,
+			info.dir,
+			DOOR_HEIGHT + 0.53,
+			wallGeometry.parameters.depth / 2 + 0.012
+		);
+		label.userData.disposeMaterial = true;
 		roomGroup.add(label);
 	}
 
@@ -1287,15 +1300,16 @@
 		}
 	}
 
-	function portalLabel(index: number) {
+	function portalLabel(index: number, coordinateLength = 22) {
 		const direction = axialDirections[index];
 		const passageNumber = PASSAGE_SIDES.indexOf(index) + 1;
 		return `Passage ${passageNumber}: ${formatCoordinateCompact(
-			currentRoom.q + direction.q
-		)}, ${formatCoordinateCompact(currentRoom.r + direction.r)}`;
+			currentRoom.q + direction.q,
+			coordinateLength
+		)}, ${formatCoordinateCompact(currentRoom.r + direction.r, coordinateLength)}`;
 	}
 
-	function createTextSprite(text: string, size = 0.52) {
+	function createLabelTexture(text: string, radius: number) {
 		const canvas = document.createElement('canvas');
 		canvas.width = 512;
 		canvas.height = 128;
@@ -1304,7 +1318,7 @@
 
 		ctx.clearRect(0, 0, canvas.width, canvas.height);
 		ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-		roundRect(ctx, 18, 18, canvas.width - 36, canvas.height - 36, 28);
+		roundRect(ctx, 18, 18, canvas.width - 36, canvas.height - 36, radius);
 		ctx.fill();
 		ctx.strokeStyle = 'rgba(255,223,140,0.45)';
 		ctx.lineWidth = 3;
@@ -1313,12 +1327,16 @@
 		ctx.font = '700 40px ui-monospace, SFMono-Regular, Menlo, monospace';
 		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
-		ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
+		ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1, canvas.width - 64);
 
 		const texture = new THREE.CanvasTexture(canvas);
 		texture.anisotropy = 4;
+		return texture;
+	}
+
+	function createTextSprite(text: string, size = 0.52) {
 		const material = new THREE.SpriteMaterial({
-			map: texture,
+			map: createLabelTexture(text, 28),
 			transparent: true,
 			depthWrite: false
 		});
