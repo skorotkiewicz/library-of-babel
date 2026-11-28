@@ -142,6 +142,7 @@
 	let jumpQ = $state('0');
 	let jumpR = $state('0');
 	let librarySearchQuery = $state('');
+	let exactMatch = $state(false);
 	let librarySearchStatus = $state('');
 	let hoverText = $state('');
 	let hoverVisible = $state(false);
@@ -1377,7 +1378,7 @@
 		}
 
 		try {
-			const result = findTextInLibrary(normalized.text);
+			const result = findTextInLibrary(normalized.text, exactMatch);
 			librarySearchQuery = normalized.text;
 			librarySearchStatus = `Found at ${compactBookAddressString(result.book, result.page)}`;
 			if (startOpen) {
@@ -1798,6 +1799,7 @@
 			bind:r={startR}
 			bind:playerName
 			bind:query={librarySearchQuery}
+			bind:exactMatch
 			searchStatus={librarySearchStatus}
 			{realtimeEnabled}
 			onEnter={enterLibrary}
@@ -1858,6 +1860,10 @@
 										maxlength={PAGE_SYMBOL_COUNT}
 									/></label
 								>
+								<label class="exact-match-option">
+									<input type="checkbox" bind:checked={exactMatch} />
+									Exact match
+								</label>
 								<button type="submit" disabled={!canSearchLibrary}>Search all</button>
 								<div class="small search-result-status">{librarySearchStatus}</div>
 							</form>
@@ -2105,7 +2111,7 @@
 		margin-top: 10px;
 	}
 
-	.library-search label {
+	.library-search label:not(.exact-match-option) {
 		display: inline-flex;
 		align-items: center;
 		gap: 7px;
@@ -2115,6 +2121,13 @@
 	.library-search-input {
 		width: min(260px, 100%);
 		text-align: left;
+	}
+
+	:global(.library-shell .exact-match-option) {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		accent-color: var(--gold);
 	}
 
 	:global(.library-shell .search-result-status) {

@@ -7,6 +7,7 @@
 		r = $bindable(),
 		playerName = $bindable(),
 		query = $bindable(),
+		exactMatch = $bindable(),
 		searchStatus,
 		realtimeEnabled,
 		onEnter,
@@ -16,6 +17,7 @@
 		r: string;
 		playerName: string;
 		query: string;
+		exactMatch: boolean;
 		searchStatus: string;
 		realtimeEnabled: boolean;
 		onEnter: () => void;
@@ -74,6 +76,10 @@
 							autocomplete="off"
 							maxlength={PAGE_SYMBOL_COUNT}
 						/>
+					</label>
+					<label class="exact-match-option">
+						<input type="checkbox" bind:checked={exactMatch} />
+						Exact match
 					</label>
 					<button class="primary-action" type="submit" disabled={!canSearchLibrary}
 						>Find and open book</button
@@ -166,7 +172,7 @@
 
 	.start-menu,
 	.start-fields,
-	.start-fields label,
+	.start-fields label:not(.exact-match-option),
 	.start-coordinates {
 		display: grid;
 		gap: 10px;
@@ -176,7 +182,7 @@
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 
-	.start-fields input {
+	.start-fields input:not([type='checkbox']) {
 		width: 100%;
 		min-width: 0;
 	}

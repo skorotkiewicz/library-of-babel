@@ -171,7 +171,12 @@
 
 <div class="reader" role="dialog" aria-modal="true" aria-labelledby="book-title">
 	<header class="reader-header">
-		<h2 id="book-title">“{currentBook.title}”</h2>
+		<div class="reader-book">
+			<h2 id="book-title">“{currentBook.title}”</h2>
+			<span class="small">
+				Wall {currentBook.wall} · Shelf {currentBook.shelf} · Volume {currentBook.volume}
+			</span>
+		</div>
 		<div class="reader-actions">
 			<button type="button" aria-expanded={openPanel === 'find'} onclick={() => togglePanel('find')}
 				>Find</button
@@ -328,6 +333,14 @@
 	.reader-header {
 		justify-content: space-between;
 		border-bottom: 1px solid var(--line);
+	}
+
+	.reader-book {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 4px 12px;
+		min-width: 0;
 	}
 
 	.reader-header h2 {

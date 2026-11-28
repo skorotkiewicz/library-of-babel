@@ -88,8 +88,9 @@ function pageAddressIndex(book: Book, page: number) {
 	return (roomIndex * PAGES_PER_ROOM + bookPageIndex) % PAGE_SPACE;
 }
 
-export function findTextInLibrary(text: string): LibrarySearchResult {
-	const pageState = encodeSearchPageState(text);
+export function findTextInLibrary(text: string, exactMatch = false): LibrarySearchResult {
+	const pageText = exactMatch ? text.padEnd(PAGE_SYMBOL_COUNT, ' ') : text;
+	const pageState = encodeSearchPageState(pageText);
 	const addressIndex = invertPageState(pageState);
 	return decodePageAddress(addressIndex);
 }
