@@ -1,24 +1,36 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { tableDocumentTitles, type TableDocumentKind, type roomPapers } from './room-papers';
+	import { generatePageText, type Book } from './books';
+	import { tableDocumentTitles, type GazetteClipping, type TableDocumentKind } from './room-papers';
 
 	let {
 		kind,
-		papers,
+		gazette,
 		roomLabel,
 		guests,
 		connected,
+		onRead,
 		onClose
 	}: {
 		kind: TableDocumentKind;
-		papers: ReturnType<typeof roomPapers>;
+		gazette: GazetteClipping[];
 		roomLabel: string;
 		guests: string[];
 		connected: boolean;
+		onRead: (book: Book, page: number) => void;
 		onClose: () => void;
 	} = $props();
 
 	let closeButton = $state<HTMLButtonElement | null>(null);
+	let clippings = $derived(
+		kind === 'newspaper'
+			? gazette.map(({ book, page }) => ({
+					book,
+					page,
+					excerpt: generatePageText(book, page).split('\n', 3).join('\n')
+				}))
+			: []
+	);
 	onMount(() => closeButton?.focus());
 </script>
 
@@ -30,29 +42,32 @@
 		</header>
 		<div class="modal-main">
 			<article class="document-paper">
+				{#if kind === 'welcome'}<h3>Welcome to this room</h3>{/if}
 				<div class="document-room">{roomLabel}</div>
-				{#if kind === 'welcome'}
-					<h3>Welcome to this room</h3>
-					<p>{papers.note}</p>
-					<p class="signature">The Librarian</p>
-				{:else if kind === 'newspaper'}
-					{#each papers.articles as article (article.title)}
-						<section>
-							<h3>{article.title}</h3>
-							<p>{article.body}</p>
+				{#if kind === 'newspaper'}
+					{#each clippings as { book, page, excerpt } (`${book.wall}:${book.shelf}:${book.volume}`)}
+						<section class="gazette-clipping">
+							<h3>“{book.title}”</h3>
+							<p class="clipping-address">
+								Wall {book.wall} · Shelf {book.shelf} · Volume {book.volume}
+							</p>
+							<pre>{excerpt}</pre>
+							<button type="button" onclick={() => onRead(book, page)}>Open page {page}</button>
 						</section>
 					{/each}
-				{:else if !connected}
-					<p>The guestbook is available when connected to the room.</p>
-				{:else if guests.length}
-					<h3>Recent visitors</h3>
-					<ul>
-						{#each guests as guest (guest)}
-							<li>{guest}</li>
-						{/each}
-					</ul>
-				{:else}
-					<p>The guestbook is empty.</p>
+				{:else if kind === 'guestbook'}
+					{#if !connected}
+						<p>The guestbook is available when connected to the room.</p>
+					{:else if guests.length}
+						<h3>Recent visitors</h3>
+						<ul>
+							{#each guests as guest (guest)}
+								<li>{guest}</li>
+							{/each}
+						</ul>
+					{:else}
+						<p>The guestbook is empty.</p>
+					{/if}
 				{/if}
 			</article>
 		</div>
@@ -99,8 +114,34 @@
 		margin: 0.65rem 0 0;
 	}
 
-	.signature {
-		font-style: italic;
+	.gazette-clipping + .gazette-clipping {
+		border-top: 1px solid #b49d7b;
+		margin-top: 1rem;
+	}
+
+	.clipping-address {
+		margin-top: 0;
+		font-size: 0.85rem;
+	}
+
+	.gazette-clipping pre {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		font:
+			0.85rem/1.5 ui-monospace,
+			monospace;
+	}
+
+	.gazette-clipping button {
+		border-color: #886e4d;
+		background: transparent;
+		color: #412d20;
+	}
+
+	.gazette-clipping button:hover {
+		border-color: #412d20;
+		background: #b49d7b38;
+		color: #30241b;
 	}
 
 	ul {

@@ -5,6 +5,7 @@ import { fnv1a, mulberry32 } from './random';
 export const SHELVES_PER_WALL = 5;
 export const VOLUMES_PER_SHELF = 32;
 export const PAGES_PER_VOLUME = 410;
+export const BOOK_WALL_COUNT = 4;
 const ALPHABET = 'abcdefghijklmnopqrstuvwxyz, .';
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
 const PAGE_LINE_COUNT = 40;
@@ -14,7 +15,9 @@ const PAGE_RADIX = BigInt(ALPHABET.length);
 const PAGE_HALF_SYMBOL_COUNT = PAGE_SYMBOL_COUNT / 2;
 const PAGE_HALF_SPACE = PAGE_RADIX ** BigInt(PAGE_HALF_SYMBOL_COUNT);
 const PAGE_SPACE = PAGE_HALF_SPACE * PAGE_HALF_SPACE;
-const PAGES_PER_ROOM = BigInt(4 * SHELVES_PER_WALL * VOLUMES_PER_SHELF * PAGES_PER_VOLUME);
+const PAGES_PER_ROOM = BigInt(
+	BOOK_WALL_COUNT * SHELVES_PER_WALL * VOLUMES_PER_SHELF * PAGES_PER_VOLUME
+);
 const PAGE_LCG_A = PAGE_SPACE - (1n << 1024n) + 2n;
 const PAGE_LCG_C = PAGE_SPACE - (1n << 768n) + 2n;
 const PAGE_FEISTEL_KEYS = [

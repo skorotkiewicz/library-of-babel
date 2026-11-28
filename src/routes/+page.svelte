@@ -21,7 +21,7 @@
 	import { clamp } from '$lib/numbers';
 	import { fnv1a, mulberry32 } from '$lib/random';
 	import { createRoomAudio } from '$lib/room-audio.svelte';
-	import { roomPapers, type TableDocumentKind } from '$lib/room-papers';
+	import { roomGazette, type TableDocumentKind } from '$lib/room-papers';
 	import { createTableDocument, type TableDocumentHit } from '$lib/table-documents';
 	import { createRoomNavigator, movementSeconds, PASSAGE_EXIT_DEPTH } from '$lib/navigation';
 
@@ -173,7 +173,7 @@
 	let roomAddressText = $derived(
 		`Q ${formatCoordinateCompact(currentRoom.q, 12)} · R ${formatCoordinateCompact(currentRoom.r, 12)}`
 	);
-	let papers = $derived(roomPapers(currentRoom));
+	let gazette = $derived(roomGazette(currentRoom));
 	let hudPanel = $state<'search' | 'tools' | null>(null);
 	let lookLocked = $state(false);
 	let lookHint = $state('');
@@ -707,7 +707,7 @@
 		roomGroup.add(table);
 		selectionBlockers.push(table);
 		addTableDocument('welcome', roomAddressText);
-		addTableDocument('newspaper', papers.articles[0].title);
+		addTableDocument('newspaper', gazette[0].book.title);
 		if (realtimeEnabled) addTableDocument('guestbook', roomAddressText);
 
 		const tableLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.86, 16), matShelf);
@@ -1377,6 +1377,7 @@
 	) {
 		releaseLookLock();
 		keys.clear();
+		documentOpen = null;
 		bookSession = { book, page, search, searchOffset };
 	}
 
@@ -2043,10 +2044,11 @@
 	{#if documentOpen}
 		<TableDocumentReader
 			kind={documentOpen}
-			{papers}
+			{gazette}
 			roomLabel={roomAddressText}
 			{guests}
 			connected={wsStatus === 'online'}
+			onRead={openBook}
 			onClose={closeModals}
 		/>
 	{/if}
