@@ -226,14 +226,17 @@
 				>
 				<span class="small search-status">{searchStatus}</span>
 			</div>
-			<pre
-				class="page-text"
-				bind:this={
-					pageTextElement
-				}>{#each pageSegments as segment, index (index)}{#if segment.hit}<mark
-							class:active={segment.active}
-							class="search-hit">{segment.text}</mark
-						>{:else}{segment.text}{/if}{/each}</pre>
+			<article class="book-page" aria-label={`Page ${currentBookPage}`}>
+				<pre
+					class="page-text"
+					bind:this={
+						pageTextElement
+					}>{#each pageSegments as segment, index (index)}{#if segment.hit}<mark
+								class:active={segment.active}
+								class="search-hit">{segment.text}</mark
+							>{:else}{segment.text}{/if}{/each}</pre>
+				<footer class="page-number" aria-hidden="true">{currentBookPage}</footer>
+			</article>
 		</div>
 		<div class="modal-foot">
 			<div class="row">
@@ -267,39 +270,52 @@
 		min-width: 72px;
 	}
 
-	.page-text {
-		margin: 0;
-		white-space: pre-wrap;
-		word-break: break-word;
-		font-family:
-			ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-		font-size: 0.9rem;
-		line-height: 1.55;
-		color: #f6edd9;
+	.book-page {
+		box-sizing: border-box;
+		max-inline-size: 49rem;
+		margin-inline: auto;
+		padding: clamp(1.5rem, 5vw, 3.25rem) clamp(1.1rem, 4.6vw, 3rem) 1.5rem;
+		border: 1px solid #baa47e;
+		color: #30241b;
 		background:
 			linear-gradient(
 				90deg,
-				rgba(255, 255, 255, 0.035),
-				transparent 18%,
-				transparent 82%,
-				rgba(255, 255, 255, 0.03)
+				#64422526,
+				transparent 3%,
+				transparent 97%,
+				#77512a17
 			),
-			rgba(255, 245, 210, 0.045);
-		border: 1px solid rgba(255, 223, 140, 0.16);
-		border-radius: 8px;
-		padding: 16px;
+			radial-gradient(ellipse at 46% 32%, #f8efd9, #ede0c3 72%, #e1cda7);
+		box-shadow:
+			2px 2px 0 #bbab8c,
+			4px 4px 0 #e1d2b4,
+			5px 8px 18px #0005;
+	}
+
+	.page-text {
+		max-inline-size: 80ch;
+		margin: 0 auto;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		font-family: 'Courier Prime', 'Courier New', monospace;
+		font-size: clamp(0.78rem, 1.55vw, 0.875rem);
+		line-height: 1.6;
+	}
+
+	.page-number {
+		margin: 1.8rem auto 0;
+		color: #654b37;
+		font: 1rem Georgia, 'Times New Roman', serif;
+		text-align: center;
 	}
 
 	.search-hit {
-		background: rgba(255, 223, 140, 0.62);
-		color: #231408;
-		border-radius: 3px;
-		padding: 0 1px;
+		background: #efd076;
+		color: #30241b;
 	}
 
 	.search-hit.active {
-		background: var(--danger);
-		color: #1d0804;
-		box-shadow: 0 0 0 1px rgba(255, 245, 210, 0.5);
+		background: #844024;
+		color: #fff6e7;
 	}
 </style>
