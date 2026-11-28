@@ -6,7 +6,6 @@
 	import RoomChat, { type ChatMessage } from '$lib/RoomChat.svelte';
 	import StartMenu from '$lib/StartMenu.svelte';
 	import {
-		compactBookAddressString,
 		findTextInLibrary,
 		makeTitle,
 		normalizeLibrarySearchText,
@@ -128,7 +127,8 @@
 	];
 
 	let sceneHost = $state<HTMLDivElement | null>(null);
-	let lookButton = $state<HTMLButtonElement | null>(null);
+	let librarySearchButton = $state<HTMLButtonElement | null>(null);
+	let librarySearchInput = $state<HTMLInputElement | null>(null);
 	let jumpInput = $state<HTMLInputElement | null>(null);
 
 	let startOpen = $state(true);
@@ -154,7 +154,10 @@
 	let chatMessages = $state<ChatMessage[]>([]);
 	const audio = createRoomAudio(() => currentRoom, showToast);
 
-	let roomAddressText = $derived(roomAddressDisplay(currentRoom));
+	let roomAddressText = $derived(
+		`Q ${formatCoordinateCompact(currentRoom.q, 12)} · R ${formatCoordinateCompact(currentRoom.r, 12)}`
+	);
+	let hudPanel = $state<'search' | 'tools' | null>(null);
 	let lookLocked = $state(false);
 	let lookHint = $state('');
 	let touchControls = $state(false);
@@ -1337,7 +1340,7 @@
 		bookSession = null;
 		jumpOpen = false;
 		keys.clear();
-		void tick().then(() => lookButton?.focus());
+		void tick().then(() => librarySearchButton?.focus());
 	}
 
 	function enterLibrary() {
@@ -1348,7 +1351,7 @@
 		connectRealtime();
 		if (!touchControls) requestLookLock();
 		void tick().then(() => {
-			if (!lookLocked) lookButton?.focus();
+			if (!lookLocked) librarySearchButton?.focus();
 		});
 	}
 
@@ -1369,6 +1372,11 @@
 		closeModals();
 	}
 
+	function toggleHudPanel(panel: 'search' | 'tools') {
+		hudPanel = hudPanel === panel ? null : panel;
+		if (hudPanel === 'search') void tick().then(() => librarySearchInput?.focus());
+	}
+
 	function searchEntireLibrary(event: SubmitEvent) {
 		event.preventDefault();
 		const normalized = normalizeLibrarySearchText(librarySearchQuery);
@@ -1380,7 +1388,7 @@
 		try {
 			const result = findTextInLibrary(normalized.text, exactMatch);
 			librarySearchQuery = normalized.text;
-			librarySearchStatus = `Found at ${compactBookAddressString(result.book, result.page)}`;
+			librarySearchStatus = '';
 			if (startOpen) {
 				startOpen = false;
 				audio.startFootsteps();
@@ -1811,89 +1819,73 @@
 		<div inert={bookOpen || jumpOpen}>
 			<div class="hud">
 				<div class="hud-card">
-					<div class="hud-title">Current room</div>
-					<div class="address" aria-live="polite">{roomAddressText}</div>
-					<div class="row hud-actions">
+					<div class="hud-header">
+						<span class="hud-title">Room</span>
+						<span class="address hud-location" aria-live="polite">{roomAddressText}</span>
+					</div>
+					<div class="hud-actions">
 						<button
 							type="button"
 							aria-label={`Previous room · ${portalLabel(3)}`}
-							onclick={() => enterNeighbor(3)}>← Previous room</button
+							onclick={() => enterNeighbor(3)}>← Prev</button
 						>
 						<button
 							type="button"
 							aria-label={`Next room · ${portalLabel(0)}`}
-							onclick={() => enterNeighbor(0)}>Next room →</button
+							onclick={() => enterNeighbor(0)}>Next →</button
 						>
-					</div>
-					<div class="row hud-actions">
 						<button
 							type="button"
-							bind:this={lookButton}
-							onclick={() => (lookLocked ? releaseLookLock() : requestLookLock())}
-							>{lookLocked ? 'Release mouse (Esc)' : 'Enable mouse look'}</button
+							bind:this={librarySearchButton}
+							aria-label="Search the library"
+							aria-expanded={hudPanel === 'search'}
+							onclick={() => toggleHudPanel('search')}>Search</button
+						>
+						<button
+							type="button"
+							aria-expanded={hudPanel === 'tools'}
+							onclick={() => toggleHudPanel('tools')}>Tools</button
 						>
 					</div>
-					{#if lookHint}<p class="small" role="status">{lookHint}</p>{/if}
-					<details class="room-tools">
-						<summary>Room tools</summary>
-						<div class="row hud-actions">
-							<button type="button" onclick={openJumpModal}>Jump to room</button>
-							<button
-								class="audio-button"
-								type="button"
-								aria-pressed={audio.enabled}
-								disabled={audio.status === 'starting' || audio.status === 'unavailable'}
-								onclick={audio.toggleRoomAudio}>{audioButtonLabel}</button
-							>
-						</div>
-						<details class="room-search">
-							<summary>Search the library</summary>
-							<form class="library-search" onsubmit={searchEntireLibrary}>
-								<label
-									>Find
-									<input
-										class="library-search-input"
-										type="search"
-										bind:value={librarySearchQuery}
-										placeholder="Text in the library"
-										autocomplete="off"
-										maxlength={PAGE_SYMBOL_COUNT}
-									/></label
-								>
-								<label class="exact-match-option">
-									<input type="checkbox" bind:checked={exactMatch} />
-									Exact match
-								</label>
-								<button type="submit" disabled={!canSearchLibrary}>Search all</button>
-								<div class="small search-result-status">{librarySearchStatus}</div>
-							</form>
-						</details>
-						<details class="help">
-							<summary>Controls</summary>
-							<dl class="control-guide">
-								<div>
-									<dt>Move</dt>
-									<dd>WASD or arrows</dd>
-								</div>
-								<div>
-									<dt>Sprint</dt>
-									<dd>Hold Shift while moving</dd>
-								</div>
-								<div>
-									<dt>Look</dt>
-									<dd>Drag the scene, capture the mouse, or use I J K L</dd>
-								</div>
-								<div>
-									<dt>Use</dt>
-									<dd>Press E, click, or tap a book or passage</dd>
-								</div>
-								<div>
-									<dt>Release mouse</dt>
-									<dd>Esc</dd>
-								</div>
-							</dl>
+					{#if lookHint}<p class="small hud-hint" role="status">{lookHint}</p>{/if}
+					{#if hudPanel === 'search'}
+						<form class="hud-panel library-search" onsubmit={searchEntireLibrary}>
+							<input
+								class="library-search-input"
+								type="search"
+								aria-label="Passage text"
+								placeholder="Find a passage"
+								bind:this={librarySearchInput}
+								bind:value={librarySearchQuery}
+								autocomplete="off"
+								maxlength={PAGE_SYMBOL_COUNT}
+							/>
+							<label class="exact-match-option">
+								<input type="checkbox" bind:checked={exactMatch} />
+								Exact match
+							</label>
+							<button type="submit" disabled={!canSearchLibrary}>Search all</button>
+							{#if librarySearchStatus}
+								<div class="small search-result-status" role="status">{librarySearchStatus}</div>
+							{/if}
+						</form>
+					{:else if hudPanel === 'tools'}
+						<div class="hud-panel">
 							<div class="row">
+								<button type="button" onclick={openJumpModal}>Jump to room</button>
 								<button type="button" onclick={() => jumpToRoom(0n, 0n)}>Return to origin</button>
+								<button
+									type="button"
+									onclick={() => (lookLocked ? releaseLookLock() : requestLookLock())}
+									>{lookLocked ? 'Release mouse (Esc)' : 'Enable mouse look'}</button
+								>
+								<button
+									class="audio-button"
+									type="button"
+									aria-pressed={audio.enabled}
+									disabled={audio.status === 'starting' || audio.status === 'unavailable'}
+									onclick={audio.toggleRoomAudio}>{audioButtonLabel}</button
+								>
 								<button
 									type="button"
 									aria-pressed={audio.footstepsEnabled}
@@ -1908,8 +1900,33 @@
 									}}>On-screen movement</button
 								>
 							</div>
-						</details>
-					</details>
+							<details class="help">
+								<summary>Controls</summary>
+								<dl class="control-guide">
+									<div>
+										<dt>Move</dt>
+										<dd>WASD or arrows</dd>
+									</div>
+									<div>
+										<dt>Sprint</dt>
+										<dd>Hold Shift while moving</dd>
+									</div>
+									<div>
+										<dt>Look</dt>
+										<dd>Click or drag the scene, or use I J K L</dd>
+									</div>
+									<div>
+										<dt>Use</dt>
+										<dd>Press E, click, or tap a book or passage</dd>
+									</div>
+									<div>
+										<dt>Release mouse</dt>
+										<dd>Esc</dd>
+									</div>
+								</dl>
+							</details>
+						</div>
+					{/if}
 				</div>
 			</div>
 
@@ -2106,21 +2123,14 @@
 	.library-search {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 10px;
+		gap: 8px 12px;
 		align-items: center;
-		margin-top: 10px;
-	}
-
-	.library-search label:not(.exact-match-option) {
-		display: inline-flex;
-		align-items: center;
-		gap: 7px;
-		min-width: min(100%, 270px);
+		justify-content: space-between;
 	}
 
 	.library-search-input {
-		width: min(260px, 100%);
-		text-align: left;
+		width: 100%;
+		min-width: 0;
 	}
 
 	:global(.library-shell .exact-match-option) {
@@ -2140,8 +2150,15 @@
 		left: 14px;
 		top: 14px;
 		z-index: 5;
-		width: min(390px, calc(100vw - 28px));
+		width: min(330px, calc(100vw - 28px));
 		pointer-events: none;
+	}
+
+	.hud .hud-card {
+		box-sizing: border-box;
+		max-height: min(65dvh, 30rem);
+		overflow: auto;
+		padding: 10px;
 	}
 
 	:global(.library-shell .hud-card) {
@@ -2171,8 +2188,37 @@
 		color: var(--muted);
 	}
 
+	.hud-header {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 4px 8px;
+	}
+
+	.hud-location {
+		font-size: 0.75rem;
+	}
+
 	.hud-actions {
-		margin-top: 10px;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-top: 8px;
+	}
+
+	.hud .hud-card button {
+		padding: 6px 10px;
+		min-height: 36px;
+		font-size: 0.875rem;
+	}
+
+	.hud-actions button[aria-expanded='true'] {
+		background: rgba(255, 223, 140, 0.16);
+	}
+
+	.hud-hint {
+		margin: 8px 0 0;
 	}
 
 	.audio-button {
@@ -2186,10 +2232,9 @@
 	}
 
 	.help,
-	.room-search,
-	.room-tools {
-		margin-top: 12px;
-		padding-top: 10px;
+	.hud-panel {
+		margin-top: 8px;
+		padding-top: 8px;
 		border-top: 1px solid var(--line);
 	}
 
@@ -2419,7 +2464,6 @@
 
 		.hud .hud-card {
 			max-height: calc(45dvh - 14px);
-			overflow: auto;
 		}
 
 		:global(.library-shell .modal-head),
