@@ -1522,16 +1522,18 @@
 
 		try {
 			const result = findTextInLibrary(normalized.text, librarySearchMode, startOnFirstLine);
+			const { book, page } = result;
 			librarySearchQuery = normalized.text;
-			librarySearchStatus = '';
 			if (startOpen) {
 				startOpen = false;
 				audio.startFootsteps();
 				savePlayerName(playerName);
 				connectRealtime();
 			}
-			jumpToRoom(result.book.q, result.book.r);
-			openBook(result.book, result.page, normalized.text, result.offset);
+			jumpToRoom(book.q, book.r);
+			openBook(book, page, normalized.text, result.offset);
+			librarySearchStatus = `Wall ${book.wall} · Shelf ${book.shelf} · Volume ${book.volume} · Page ${page}`;
+			hudPanel = 'search';
 			const line = Math.floor(result.offset / PAGE_COLUMN_COUNT) + 1;
 			const column = (result.offset % PAGE_COLUMN_COUNT) + 1;
 			showToast(`Found passage at line ${line}, column ${column}.`);
