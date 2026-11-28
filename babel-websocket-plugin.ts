@@ -7,6 +7,8 @@ const WS_PATH = '/babel-ws';
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_TEXT_BYTES = 4096;
 const ROOM_HISTORY_LIMIT = 60;
+const ROOM_GUEST_LIMIT = 32;
+const GUESTBOOK_ROOM_LIMIT = 256;
 
 type Position = {
 	x: number;
@@ -49,6 +51,7 @@ type WireMessage = {
 const clients = new Map<string, Client>();
 const rooms = new Map<string, Set<string>>();
 const roomMessages = new Map<string, RoomMessage[]>();
+const roomGuests = new Map<string, string[]>();
 
 export function babelWebSocketPlugin(): Plugin {
 	return {
@@ -259,6 +262,7 @@ function joinRoom(client: Client, room: string, name: string) {
 		rooms.set(room, members);
 	}
 	members.add(client.id);
+	const guests = rememberGuest(room, name);
 
 	const users = [...members]
 		.map((id) => clients.get(id))
@@ -271,9 +275,23 @@ function joinRoom(client: Client, room: string, name: string) {
 		id: client.id,
 		room,
 		users,
-		messages: roomMessages.get(room) ?? []
+		messages: roomMessages.get(room) ?? [],
+		guests
 	});
 	broadcast(room, { type: 'user_joined', user: snapshotClient(client) }, client.id);
+	broadcast(room, { type: 'guestbook', room, guests }, client.id);
+}
+
+function rememberGuest(room: string, name: string) {
+	const earlier = roomGuests.get(room) ?? [];
+	const guests = [name, ...earlier.filter((guest) => guest !== name)].slice(0, ROOM_GUEST_LIMIT);
+	roomGuests.delete(room);
+	roomGuests.set(room, guests);
+	if (roomGuests.size > GUESTBOOK_ROOM_LIMIT) {
+		const oldest = roomGuests.keys().next().value;
+		if (oldest !== undefined) roomGuests.delete(oldest);
+	}
+	return guests;
 }
 
 function leaveRoom(client: Client) {

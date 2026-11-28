@@ -6,6 +6,7 @@
 	import LibrarySearchOptions from '$lib/LibrarySearchOptions.svelte';
 	import RoomChat, { type ChatMessage } from '$lib/RoomChat.svelte';
 	import StartMenu from '$lib/StartMenu.svelte';
+	import TableDocumentReader from '$lib/TableDocumentReader.svelte';
 	import {
 		findTextInLibrary,
 		makeTitle,
@@ -20,6 +21,8 @@
 	import { clamp } from '$lib/numbers';
 	import { fnv1a, mulberry32 } from '$lib/random';
 	import { createRoomAudio } from '$lib/room-audio.svelte';
+	import { roomPapers, type TableDocumentKind } from '$lib/room-papers';
+	import { createTableDocument, type TableDocumentHit } from '$lib/table-documents';
 	import { createRoomNavigator, movementSeconds, PASSAGE_EXIT_DEPTH } from '$lib/navigation';
 
 	const HEX_R = 11.4;
@@ -28,6 +31,8 @@
 	const DOOR_WIDTH = 3.0;
 	const DOOR_HEIGHT = 3.24;
 	const EYE_HEIGHT = 1.65;
+	const TABLE_HEIGHT = 0.92;
+	const TABLE_THICKNESS = 0.12;
 	const MOUSE_LOOK_SPEED = 0.0022;
 	const WALK_SPEED = 3.8;
 	const SPRINT_SPEED = 6.4;
@@ -81,7 +86,7 @@
 	};
 
 	type Hoverable = THREE.Mesh & {
-		userData: BookData | PortalData;
+		userData: BookData | PortalData | TableDocumentHit;
 	};
 
 	type RemoteUser = {
@@ -112,10 +117,12 @@
 				room: string;
 				users: RemoteUser[];
 				messages: ChatMessage[];
+				guests: string[];
 		  }
 		| { type: 'user_joined'; user: RemoteUser }
 		| { type: 'user_left'; id: string }
 		| { type: 'user_state'; user: RemoteUser }
+		| { type: 'guestbook'; room: string; guests: string[] }
 		| { type: 'chat'; message: ChatMessage };
 
 	const axialDirections = [
@@ -144,6 +151,7 @@
 		searchOffset?: number;
 	} | null>(null);
 	let bookOpen = $derived(bookSession !== null);
+	let documentOpen = $state<TableDocumentKind | null>(null);
 	let jumpOpen = $state(false);
 	let jumpQ = $state('0');
 	let jumpR = $state('0');
@@ -157,6 +165,7 @@
 	let toastVisible = $state(false);
 	let realtimeEnabled = $state(false);
 	let wsStatus = $state<'offline' | 'connecting' | 'online'>('offline');
+	let guests = $state<string[]>([]);
 	let activeUsers = $state<RemoteUser[]>([]);
 	let chatMessages = $state<ChatMessage[]>([]);
 	const audio = createRoomAudio(() => currentRoom, showToast);
@@ -164,6 +173,7 @@
 	let roomAddressText = $derived(
 		`Q ${formatCoordinateCompact(currentRoom.q, 12)} · R ${formatCoordinateCompact(currentRoom.r, 12)}`
 	);
+	let papers = $derived(roomPapers(currentRoom));
 	let hudPanel = $state<'search' | 'tools' | null>(null);
 	let lookLocked = $state(false);
 	let lookHint = $state('');
@@ -687,12 +697,18 @@
 		rug.receiveShadow = true;
 		roomGroup.add(rug);
 
-		const table = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.05, 0.12, 32), matShelf);
-		table.position.y = 0.92;
+		const table = new THREE.Mesh(
+			new THREE.CylinderGeometry(1.05, 1.05, TABLE_THICKNESS, 32),
+			matShelf
+		);
+		table.position.y = TABLE_HEIGHT;
 		table.castShadow = true;
 		table.receiveShadow = true;
 		roomGroup.add(table);
 		selectionBlockers.push(table);
+		addTableDocument('welcome', roomAddressText);
+		addTableDocument('newspaper', papers.articles[0].title);
+		if (realtimeEnabled) addTableDocument('guestbook', roomAddressText);
 
 		const tableLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.86, 16), matShelf);
 		tableLeg.position.y = 0.45;
@@ -1030,6 +1046,12 @@
 		ctx.closePath();
 	}
 
+	function addTableDocument(kind: TableDocumentKind, subtitle: string) {
+		const paper = createTableDocument(kind, TABLE_HEIGHT + TABLE_THICKNESS / 2, subtitle);
+		roomGroup.add(paper);
+		hoverables.push(paper);
+	}
+
 	function clearRoom() {
 		for (const book of books) disposeMaterial((book.userData as BookData).spineMat);
 		const reusableGeometries: THREE.BufferGeometry[] = [
@@ -1066,7 +1088,7 @@
 	}
 
 	function sceneIsActive() {
-		return !startOpen && !bookOpen && !jumpOpen;
+		return !startOpen && !bookOpen && !jumpOpen && !documentOpen;
 	}
 
 	function requestLookLock() {
@@ -1106,7 +1128,7 @@
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {
 			if (startOpen) return;
-			if (bookOpen || jumpOpen) closeModals();
+			if (bookOpen || jumpOpen || documentOpen) closeModals();
 			else releaseLookLock();
 			return;
 		}
@@ -1299,6 +1321,7 @@
 				hovered.material = hovered.userData.baseMaterial ?? hovered.material;
 			}
 			if (hovered.userData.type === 'portal') hovered.material = matPortal;
+			if (hovered.userData.type === 'document') hovered.userData.cover.emissiveIntensity = 0;
 		}
 
 		hovered = hit;
@@ -1312,6 +1335,10 @@
 			} else if (hovered.userData.type === 'portal') {
 				hovered.material = matPortalHover;
 				hoverText = `${hovered.userData.label} · ${touchControls ? 'Walk through or tap' : 'Walk through or press E'}`;
+			} else if (hovered.userData.type === 'document') {
+				hovered.userData.cover.emissive.setHex(0x6a410f);
+				hovered.userData.cover.emissiveIntensity = 0.65;
+				hoverText = hovered.userData.title;
 			}
 			hoverVisible = true;
 		} else {
@@ -1325,6 +1352,7 @@
 		if (!first) return null;
 		const target = first.object as Hoverable;
 		if (target.userData.type === 'portal' && first.distance > 3.2) return null;
+		if (target.userData.type === 'document' && first.distance > 3.5) return null;
 		const obstruction = raycaster.intersectObjects(selectionBlockers, false)[0];
 		return obstruction && obstruction.distance + 0.01 < first.distance ? null : target;
 	}
@@ -1335,9 +1363,18 @@
 		const target = pickTarget(pointer);
 		if (target?.userData.type === 'book') openBook(target.userData);
 		else if (target?.userData.type === 'portal') enterNeighbor(target.userData.side);
+		else if (target?.userData.type === 'document') {
+			releaseLookLock();
+			documentOpen = target.userData.kind;
+		}
 	}
 
-	function openBook(book: Book, page = 1, search = '', searchOffset: number | undefined = undefined) {
+	function openBook(
+		book: Book,
+		page = 1,
+		search = '',
+		searchOffset: number | undefined = undefined
+	) {
 		releaseLookLock();
 		keys.clear();
 		bookSession = { book, page, search, searchOffset };
@@ -1345,6 +1382,7 @@
 
 	function closeModals() {
 		bookSession = null;
+		documentOpen = null;
 		jumpOpen = false;
 		keys.clear();
 		void tick().then(() => librarySearchButton?.focus());
@@ -1416,6 +1454,8 @@
 		try {
 			const response = await fetch('/babel-ws', { method: 'HEAD', cache: 'no-store' });
 			if (destroyed || response.headers.get('X-Babel-WebSocket') !== 'enabled') return;
+			addTableDocument('guestbook', roomAddressText);
+			roomGroup.updateMatrixWorld(true);
 			realtimeEnabled = true;
 			connectRealtime();
 		} catch {
@@ -1460,6 +1500,7 @@
 		websocket = null;
 		wsStatus = 'offline';
 		clientId = '';
+		guests = [];
 		clearRemoteUsers();
 		if (destroyed || startOpen) return;
 		window.clearTimeout(reconnectTimer);
@@ -1469,6 +1510,7 @@
 	function joinRealtimeRoom() {
 		clearRemoteUsers();
 		chatMessages = [];
+		guests = [];
 		lastStatePayload = '';
 		if (wsStatus !== 'online') return;
 		sendRealtime({
@@ -1516,10 +1558,17 @@
 		}
 
 		if (message.type === 'welcome') {
+			if (message.room !== roomWireKey(currentRoom)) return;
 			clientId = message.id;
 			clearRemoteUsers();
 			for (const user of message.users) updateRemoteUser(user);
 			chatMessages = message.messages;
+			guests = message.guests ?? [];
+			return;
+		}
+
+		if (message.type === 'guestbook') {
+			if (message.room === roomWireKey(currentRoom)) guests = message.guests;
 			return;
 		}
 
@@ -1822,7 +1871,7 @@
 	{/if}
 
 	{#if !startOpen}
-		<div inert={bookOpen || jumpOpen}>
+		<div inert={bookOpen || jumpOpen || documentOpen !== null}>
 			<div class="hud">
 				<div class="hud-card">
 					<div class="hud-header">
@@ -1989,6 +2038,17 @@
 				onClose={closeModals}
 			/>
 		{/key}
+	{/if}
+
+	{#if documentOpen}
+		<TableDocumentReader
+			kind={documentOpen}
+			{papers}
+			roomLabel={roomAddressText}
+			{guests}
+			connected={wsStatus === 'online'}
+			onClose={closeModals}
+		/>
 	{/if}
 
 	{#if jumpOpen}
