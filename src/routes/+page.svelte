@@ -23,10 +23,15 @@
 	import { createRoomAudio } from '$lib/room-audio.svelte';
 	import { HALL_HALF_LENGTH, moveInHallway, type HallSide } from '$lib/hallway';
 	import { buildHallwayScene } from '$lib/hallway-scene';
-	import { buildOpenDoorway } from '$lib/open-doorway';
+	import { buildClosedDoorway } from '$lib/closed-doorway';
 	import { roomGazette, roomWelcomeNote, type TableDocumentKind } from '$lib/room-papers';
 	import { createTableDocument, type TableDocumentHit } from '$lib/table-documents';
-	import { createRoomNavigator, movementSeconds, PASSAGE_EXIT_DEPTH } from '$lib/navigation';
+	import {
+		createRoomNavigator,
+		DOOR_APPROACH_DISTANCE,
+		movementSeconds,
+		PASSAGE_EXIT_DEPTH
+	} from '$lib/navigation';
 
 	const HEX_R = 11.4;
 	const APOTHEM = HEX_R * Math.cos(Math.PI / 6);
@@ -466,7 +471,8 @@
 				{ x: 0, z: 0, radius: 1.05 },
 				{ x: -1.9, z: 0, radius: 0.34 },
 				{ x: 1.9, z: 0, radius: 0.34 }
-			]
+			],
+			-DOOR_APPROACH_DISTANCE
 		);
 		updateCameraRotation();
 	}
@@ -858,17 +864,16 @@
 		roomGroup.add(topTrim);
 
 		const portal = new THREE.Mesh(portalGeometry, doorTargetMaterial) as unknown as Hoverable;
-		portal.position.copy(info.center).addScaledVector(info.normal, 0.04);
+		portal.position.copy(info.center).addScaledVector(info.inward, 0.12);
 		portal.position.y = DOOR_HEIGHT / 2;
 		orientAlong(portal, info.dir);
 		portal.userData = { type: 'portal', side: index, label: portalLabel(index) };
 		roomGroup.add(portal);
 		hoverables.push(portal);
 
-		const doorway = buildOpenDoorway(DOOR_WIDTH, DOOR_HEIGHT, 'hallway', {
-			wall: matWall,
-			floor: matFloor,
+		const doorway = buildClosedDoorway(DOOR_WIDTH, DOOR_HEIGHT, {
 			wood: matShelf,
+			panel: matFloor,
 			trim: matTrim
 		});
 		doorway.position.copy(info.center);

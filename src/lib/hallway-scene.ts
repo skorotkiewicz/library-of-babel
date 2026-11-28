@@ -13,7 +13,7 @@ import {
 	type HallSide
 } from './hallway';
 import { fnv1a, mulberry32 } from './random';
-import { buildOpenDoorway } from './open-doorway';
+import { buildClosedDoorway } from './closed-doorway';
 
 const SIDES = [-1, 1] as const;
 const WALL_DEPTH = 0.18;
@@ -144,16 +144,15 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 		box(trim, [DOOR_WIDTH + 2 * FRAME_DEPTH, 0.026, 0.29], [0, DOOR_HEIGHT + 0.025, z]);
 
 		const mesh = new THREE.Mesh(portalGeometry, portal);
-		mesh.position.set(0, DOOR_HEIGHT / 2, z);
+		mesh.position.set(0, DOOR_HEIGHT / 2, z - end * 0.12);
 		mesh.scale.y = (DOOR_HEIGHT - 0.08) / portalGeometry.parameters.height;
 		const rotation = end === 1 ? Math.PI : 0;
 		mesh.rotation.y = rotation;
 		group.add(mesh);
 		portals.push({ end, mesh });
-		const doorway = buildOpenDoorway(DOOR_WIDTH, DOOR_HEIGHT, 'reading-room', {
-			wall,
-			floor,
+		const doorway = buildClosedDoorway(DOOR_WIDTH, DOOR_HEIGHT, {
 			wood,
+			panel: floor,
 			trim
 		});
 		doorway.position.z = z;

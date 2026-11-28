@@ -1,4 +1,5 @@
 import type { Room } from './books';
+import { DOOR_APPROACH_DISTANCE } from './navigation';
 
 export const HALL_HALF_LENGTH = 7.6;
 export const HALL_HALF_WIDTH = 1.95;
@@ -11,7 +12,6 @@ export const FLOOR_RISE = 4.4;
 const STAIR_SPACING = 4n;
 const PLAYER_RADIUS = 0.34;
 const DOOR_HALF_WIDTH = 1.5;
-const EXIT_DEPTH = 0.25;
 const MAX_STEP = 0.14;
 
 export type HallSide = -1 | 1;
@@ -41,7 +41,7 @@ export function moveInHallway(
 	const position = { ...start };
 	const steps = Math.ceil(Math.hypot(delta.x, delta.z) / MAX_STEP);
 	const doorClearance = DOOR_HALF_WIDTH - PLAYER_RADIUS;
-	const roomExit = HALL_HALF_LENGTH + EXIT_DEPTH;
+	const roomExit = HALL_HALF_LENGTH - DOOR_APPROACH_DISTANCE;
 
 	function walkable(x: number, z: number) {
 		const across = Math.abs(x);

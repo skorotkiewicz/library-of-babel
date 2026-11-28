@@ -6,6 +6,7 @@ type Crossing = { side: number; along: number };
 const PLAYER_RADIUS = 0.34;
 const MAX_STEP = 0.14;
 export const PASSAGE_EXIT_DEPTH = 0.5;
+export const DOOR_APPROACH_DISTANCE = 0.28;
 
 const dot = (a: Point, b: Point) => a.x * b.x + a.z * b.z;
 
@@ -17,7 +18,8 @@ export function createRoomNavigator(
 	apothem: number,
 	doorWidth: number,
 	sides: Side[],
-	obstacles: Obstacle[]
+	obstacles: Obstacle[],
+	passageExitDepth = PASSAGE_EXIT_DEPTH
 ) {
 	const clearance = doorWidth / 2 - PLAYER_RADIUS;
 
@@ -62,7 +64,7 @@ export function createRoomNavigator(
 			}
 
 			for (const [side, { normal, dir, passage }] of sides.entries()) {
-				if (!passage || dot(position, normal) < apothem + PASSAGE_EXIT_DEPTH) continue;
+				if (!passage || dot(position, normal) < apothem + passageExitDepth) continue;
 				const along = dot(position, dir);
 				if (Math.abs(along) <= clearance) return { position, crossing: { side, along } };
 			}
