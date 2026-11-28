@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="604" viewBox="0 0 960 604"
+     role="img" aria-labelledby="title description">
+  <title id="title">Library of Babel floor plan</title>
+  <desc id="description">Each floor is a chain of hexagonal reading rooms joined by short hallways.
+    Every fourth hallway connects to the floors above and below. The detail views show the four
+    bookshelf walls and opposite doors in each room, and the stair entrances on an even floor.</desc>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #29261f; }
+    .title { font-size: 28px; font-weight: 700; }
+    .heading { font-size: 18px; font-weight: 650; }
+    .label { font-size: 14px; }
+    .note { font-size: 13px; fill: #575247; }
+    .panel { fill: #fffdfa; stroke: #d8d2c7; }
+    .room { fill: #f7ead3; stroke: #685b45; stroke-width: 2; }
+    .hall { fill: #e8e5de; stroke: #685b45; stroke-width: 2; }
+    .stairs { fill: #dce9ec; stroke: #365d67; stroke-width: 2; }
+    .stair-line { fill: none; stroke: #365d67; stroke-width: 1.5; }
+    .door { stroke: #965019; stroke-width: 4; }
+    .shelves { fill: none; stroke: #7b5b34; stroke-width: 7; }
+    .guide { fill: none; stroke: #81796a; stroke-width: 1.5; }
+  </style>
+  <defs>
+    <path id="hex-room" d="M-55,-31.75 0,-63.5 55,-31.75 V31.75 L0,63.5 -55,31.75 Z"/>
+    <g id="hallway">
+      <path class="hall" d="M0,-11 H36 V11 H0 Z"/>
+      <path class="door" d="M0,-7 V7 M36,-7 V7"/>
+    </g>
+    <g id="stair-hallway">
+      <use href="#hallway"/>
+      <path class="stairs" d="M4,-12 V-27 H16 V-12 Z M20,12 V27 H32 V12 Z"/>
+    </g>
+    <marker id="stair-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6"
+            orient="auto">
+      <path fill="#365d67" d="M0,0 8,4 0,8 Z"/>
+    </marker>
+  </defs>
+
+  <path fill="#f5f3ee" d="M0,0 H960 V604 H0 Z"/>
+  <text class="title" x="24" y="39">Library of Babel layout</text>
+  <text class="note" x="24" y="62">Schematic floor plan · not to scale</text>
+
+  <rect class="panel" x="24" y="82" width="912" height="232" rx="5"/>
+  <text class="heading" x="44" y="113">One floor · R = 0</text>
+  <text class="note" x="916" y="113" text-anchor="end">Q increases to the right →</text>
+  <g transform="translate(115 201)">
+    <path class="guide" d="M-73,0 H-55 M785,0 H803" stroke-dasharray="4 4"/>
+    <use class="room" href="#hex-room"/>
+    <use class="room" href="#hex-room" x="146"/>
+    <use class="room" href="#hex-room" x="292"/>
+    <use class="room" href="#hex-room" x="438"/>
+    <use class="room" href="#hex-room" x="584"/>
+    <use class="room" href="#hex-room" x="730"/>
+    <use href="#stair-hallway" x="55"/>
+    <use href="#hallway" x="201"/>
+    <use href="#hallway" x="347"/>
+    <use href="#hallway" x="493"/>
+    <use href="#stair-hallway" x="639"/>
+    <g class="label" text-anchor="middle">
+      <text x="0" y="5">Q 0</text>
+      <text x="146" y="5">Q 1</text>
+      <text x="292" y="5">Q 2</text>
+      <text x="438" y="5">Q 3</text>
+      <text x="584" y="5">Q 4</text>
+      <text x="730" y="5">Q 5</text>
+      <text x="-72" y="-10">…</text>
+      <text x="802" y="-10">…</text>
+    </g>
+  </g>
+  <g class="note">
+    <path class="room" d="M45,277 H64 V289 H45 Z"/>
+    <text x="72" y="288">Reading room</text>
+    <path class="hall" d="M189,278 H210 V288 H189 Z"/>
+    <text x="218" y="288">Hallway</text>
+    <path class="door" d="M306,277 V289"/>
+    <text x="316" y="288">Door</text>
+    <path class="stairs" d="M377,277 H396 V289 H377 Z"/>
+    <text x="404" y="288">Stairs up and down in every fourth hallway</text>
+  </g>
+
+  <rect class="panel" x="24" y="334" width="356" height="246" rx="5"/>
+  <text class="heading" x="44" y="365">Reading room</text>
+  <g transform="translate(202 463)">
+    <use class="room" href="#hex-room"/>
+    <path class="shelves" d="M-46,-31 -7,-54 M7,-54 46,-31 M46,31 7,54 M-7,54 -46,31"/>
+    <path class="door" d="M-55,-8 V8 M55,-8 V8"/>
+    <circle r="11" fill="#be925d" stroke="#685b45" stroke-width="1.5"/>
+    <text class="note" x="0" y="30" text-anchor="middle">Table</text>
+    <g class="note" text-anchor="middle">
+      <text x="-105" y="4">Toward Q − 1</text>
+      <text x="105" y="4">Toward Q + 1</text>
+    </g>
+  </g>
+  <text class="note" x="202" y="555" text-anchor="middle">4 bookshelf walls · 5 shelves per wall</text>
+
+  <rect class="panel" x="398" y="334" width="538" height="246" rx="5"/>
+  <text class="heading" x="418" y="365">Stairwell detail · between Q 0 and Q 1</text>
+  <path class="hall" d="M522,456 H806 V486 H522 Z"/>
+  <path class="door" d="M522,463 V479 M806,463 V479"/>
+  <path class="stairs" d="M546,456 V414 H782 V443 H576 V456 Z"/>
+  <path class="stairs" d="M782,486 V528 H546 V499 H752 V486 Z"/>
+  <path class="stair-line" opacity=".45"
+        d="M600,414 V443 M623,414 V443 M646,414 V443 M669,414 V443 M692,414 V443 M715,414 V443 M738,414 V443
+           M600,499 V528 M623,499 V528 M646,499 V528 M669,499 V528 M692,499 V528 M715,499 V528 M738,499 V528"/>
+  <path class="stairs" d="M546,456 H576 M752,486 H782" style="stroke:#dce9ec"/>
+  <path class="stair-line" d="M561,461 V429 H771" marker-end="url(#stair-arrow)"/>
+  <path class="stair-line" d="M767,482 V513 H557" marker-end="url(#stair-arrow)"/>
+  <g class="label" text-anchor="middle">
+    <text x="664" y="403">Up to the same hallway on R + 1</text>
+    <text x="664" y="476">Hallway on R</text>
+    <text x="664" y="548">Down to the same hallway on R − 1</text>
+  </g>
+  <g class="note" text-anchor="middle">
+    <text x="476" y="476">Room Q 0</text>
+    <text x="854" y="476">Room Q 1</text>
+    <text x="667" y="568">The up and down stairs swap sides on odd floors.</text>
+  </g>
+</svg>

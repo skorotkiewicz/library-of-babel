@@ -4,6 +4,12 @@ A SvelteKit and Three.js exploration of a deterministic hexagonal library.
 
 Walk between generated rooms, open volumes, search pages, and share a room with other connected readers through WebSocket presence and chat.
 
+## Library layout
+
+Short hallways connect the hexagonal reading rooms on each floor. Every fourth hallway has stairs to the floors above and below.
+
+![Library floor plan showing reading rooms, connecting hallways, and stairs between floors](./library-layout.svg)
+
 ## Run
 
 ```sh
