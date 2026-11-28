@@ -7,6 +7,7 @@
 		kind,
 		gazette,
 		roomLabel,
+		welcomeNote,
 		guests,
 		connected,
 		onRead,
@@ -15,6 +16,7 @@
 		kind: TableDocumentKind;
 		gazette: GazetteClipping[];
 		roomLabel: string;
+		welcomeNote: string;
 		guests: string[];
 		connected: boolean;
 		onRead: (book: Book, page: number) => void;
@@ -44,7 +46,10 @@
 			<article class="document-paper">
 				{#if kind === 'welcome'}<h3>Welcome to this room</h3>{/if}
 				<div class="document-room">{roomLabel}</div>
-				{#if kind === 'newspaper'}
+				{#if kind === 'welcome'}
+					<p>{welcomeNote}</p>
+					<p class="signature">The Librarian</p>
+				{:else if kind === 'newspaper'}
 					{#each clippings as { book, page, excerpt } (`${book.wall}:${book.shelf}:${book.volume}`)}
 						<section class="gazette-clipping">
 							<h3>“{book.title}”</h3>
@@ -112,6 +117,10 @@
 
 	p {
 		margin: 0.65rem 0 0;
+	}
+
+	.signature {
+		font-style: italic;
 	}
 
 	.gazette-clipping + .gazette-clipping {

@@ -22,6 +22,20 @@ export type GazetteClipping = {
 	page: number;
 };
 
+const welcomeNotes = [
+	'Take any book you like. Please leave the shelves in the order you found them.',
+	'The lamp over the table is meant to stay lit. If it goes out, wait a moment.',
+	'If you find a passage worth keeping, copy its address before you leave.',
+	'Feel free to rest here. The next room will still be there when you stand up.',
+	'Please return borrowed books to this room, even if the next room looks the same.',
+	'Some readers come back to the same table for years. They say a familiar chair helps.'
+];
+
+export function roomWelcomeNote({ q, r }: Room) {
+	const random = mulberry32(fnv1a(`${q},${r}|table-papers`));
+	return welcomeNotes[Math.floor(random() * welcomeNotes.length)];
+}
+
 export function roomGazette({ q, r }: Room): GazetteClipping[] {
 	const random = mulberry32(fnv1a(`${q},${r}|gazette`));
 	const volumesPerWall = SHELVES_PER_WALL * VOLUMES_PER_SHELF;

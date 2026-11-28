@@ -21,7 +21,7 @@
 	import { clamp } from '$lib/numbers';
 	import { fnv1a, mulberry32 } from '$lib/random';
 	import { createRoomAudio } from '$lib/room-audio.svelte';
-	import { roomGazette, type TableDocumentKind } from '$lib/room-papers';
+	import { roomGazette, roomWelcomeNote, type TableDocumentKind } from '$lib/room-papers';
 	import { createTableDocument, type TableDocumentHit } from '$lib/table-documents';
 	import { createRoomNavigator, movementSeconds, PASSAGE_EXIT_DEPTH } from '$lib/navigation';
 
@@ -2046,6 +2046,7 @@
 			kind={documentOpen}
 			{gazette}
 			roomLabel={roomAddressText}
+			welcomeNote={roomWelcomeNote(currentRoom)}
 			{guests}
 			connected={wsStatus === 'online'}
 			onRead={openBook}
