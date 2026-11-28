@@ -227,6 +227,7 @@
 	let hoverVisible = $state(false);
 	let toastMessage = $state('');
 	let toastVisible = $state(false);
+	let realtimeEnabled = $state(false);
 	let wsStatus = $state<'offline' | 'connecting' | 'online'>('offline');
 	let activeUsers = $state<RemoteUser[]>([]);
 	let chatMessages = $state<ChatMessage[]>([]);
@@ -356,6 +357,7 @@
 		document.addEventListener('pointerlockchange', handleLookLock);
 		document.addEventListener('pointerlockerror', lookCaptureFailed);
 		enterButton?.focus();
+		void detectRealtime();
 	});
 
 	onDestroy(() => {
@@ -1871,7 +1873,19 @@
 		}
 	}
 
+	async function detectRealtime() {
+		try {
+			const response = await fetch('/babel-ws', { method: 'HEAD', cache: 'no-store' });
+			if (destroyed || response.headers.get('X-Babel-WebSocket') !== 'enabled') return;
+			realtimeEnabled = true;
+			connectRealtime();
+		} catch {
+			// Solo play is available without the realtime server.
+		}
+	}
+
 	function connectRealtime() {
+		if (destroyed || startOpen || !realtimeEnabled) return;
 		if (
 			websocket &&
 			(websocket.readyState === WebSocket.CONNECTING || websocket.readyState === WebSocket.OPEN)
@@ -2803,10 +2817,17 @@
 								<label>Room R <input type="text" bind:value={startR} /></label>
 							</div>
 							<button type="button" onclick={randomStartRoom}>Pick a random room</button>
-							<label>
-								Reader name
-								<input type="text" bind:value={playerName} maxlength="32" autocomplete="nickname" />
-							</label>
+							{#if realtimeEnabled}
+								<label>
+									Reader name
+									<input
+										type="text"
+										bind:value={playerName}
+										maxlength="32"
+										autocomplete="nickname"
+									/>
+								</label>
+							{/if}
 							<button class="primary-action" type="submit">Enter this room</button>
 						</form>
 					{/if}
@@ -2918,58 +2939,60 @@
 				</div>
 			</div>
 
-			<details class="room-panel hud-card" bind:open={chatOpen}>
-				<summary class="room-panel-head">
-					<div>
-						<span class="hud-title">Room chat</span>
-						<div class="small">
-							{connectionLabel} · {activeUsers.length + 1} reader{activeUsers.length === 0
-								? ''
-								: 's'}
+			{#if realtimeEnabled}
+				<details class="room-panel hud-card" bind:open={chatOpen}>
+					<summary class="room-panel-head">
+						<div>
+							<span class="hud-title">Room chat</span>
+							<div class="small">
+								{connectionLabel} · {activeUsers.length + 1} reader{activeUsers.length === 0
+									? ''
+									: 's'}
+							</div>
 						</div>
-					</div>
-					<span class:online={wsStatus === 'online'} class="status-dot" aria-hidden="true"></span>
-					<span aria-hidden="true">{chatOpen ? '−' : '+'}</span>
-				</summary>
-				{#if chatOpen}
-					<div class="reader-list" aria-label="readers in this room">
-						<span class="reader-chip self">{displayPlayerName}</span>
-						{#each activeUsers as user (user.id)}
-							<span class="reader-chip">{user.name}</span>
-						{/each}
-					</div>
-					<div class="chat-log" bind:this={chatLogElement} aria-live="polite">
-						{#if chatMessages.length === 0}
-							<div class="empty-chat">No messages in this room.</div>
-						{:else}
-							{#each chatMessages as message (message.id)}
-								<div class:self-message={message.userId === clientId} class="chat-message">
-									<div class="chat-meta">
-										<span>{message.name}</span>
-										<time datetime={new Date(message.time).toISOString()}>
-											{new Date(message.time).toLocaleTimeString([], {
-												hour: '2-digit',
-												minute: '2-digit'
-											})}
-										</time>
-									</div>
-									<div>{message.text}</div>
-								</div>
+						<span class:online={wsStatus === 'online'} class="status-dot" aria-hidden="true"></span>
+						<span aria-hidden="true">{chatOpen ? '−' : '+'}</span>
+					</summary>
+					{#if chatOpen}
+						<div class="reader-list" aria-label="readers in this room">
+							<span class="reader-chip self">{displayPlayerName}</span>
+							{#each activeUsers as user (user.id)}
+								<span class="reader-chip">{user.name}</span>
 							{/each}
-						{/if}
-					</div>
-					<form class="chat-form" onsubmit={sendChat}>
-						<input
-							type="text"
-							bind:value={chatDraft}
-							placeholder="Message this room"
-							maxlength="500"
-							autocomplete="off"
-						/>
-						<button type="submit" disabled={!canSendChat}>Send</button>
-					</form>
-				{/if}
-			</details>
+						</div>
+						<div class="chat-log" bind:this={chatLogElement} aria-live="polite">
+							{#if chatMessages.length === 0}
+								<div class="empty-chat">No messages in this room.</div>
+							{:else}
+								{#each chatMessages as message (message.id)}
+									<div class:self-message={message.userId === clientId} class="chat-message">
+										<div class="chat-meta">
+											<span>{message.name}</span>
+											<time datetime={new Date(message.time).toISOString()}>
+												{new Date(message.time).toLocaleTimeString([], {
+													hour: '2-digit',
+													minute: '2-digit'
+												})}
+											</time>
+										</div>
+										<div>{message.text}</div>
+									</div>
+								{/each}
+							{/if}
+						</div>
+						<form class="chat-form" onsubmit={sendChat}>
+							<input
+								type="text"
+								bind:value={chatDraft}
+								placeholder="Message this room"
+								maxlength="500"
+								autocomplete="off"
+							/>
+							<button type="submit" disabled={!canSendChat}>Send</button>
+						</form>
+					{/if}
+				</details>
+			{/if}
 
 			{#if touchControls && !chatOpen}
 				<div class="touch-controls" role="group" aria-label="On-screen movement and interaction">

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
-import type { Plugin } from 'vite';
+import type { Plugin, PreviewServer, ViteDevServer } from 'vite';
 
 const WS_PATH = '/babel-ws';
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -53,27 +53,33 @@ const roomMessages = new Map<string, RoomMessage[]>();
 export function babelWebSocketPlugin(): Plugin {
 	return {
 		name: 'babel-room-websocket',
-		configureServer: attachUpgradeHandler,
-		configurePreviewServer: attachUpgradeHandler
+		configureServer: configureWebSocket,
+		configurePreviewServer: configureWebSocket
 	};
 }
 
-function attachUpgradeHandler(server: { httpServer?: { on: HttpUpgradeRegistrar } | null }) {
-	server.httpServer?.on('upgrade', (request, socket, head) => {
+function configureWebSocket(
+	server: Pick<ViteDevServer | PreviewServer, 'httpServer' | 'middlewares'>
+) {
+	if (!server.httpServer) return;
+
+	server.middlewares.use((request, response, next) => {
+		if (request.method !== 'HEAD' || !isBabelSocketRequest(request)) {
+			next();
+			return;
+		}
+		response.writeHead(204, { 'X-Babel-WebSocket': 'enabled', 'Cache-Control': 'no-store' });
+		response.end();
+	});
+
+	server.httpServer.on('upgrade', (request, socket, head) => {
 		if (!isBabelSocketRequest(request)) return;
 		handleUpgrade(request, socket as Socket, head);
 	});
 }
 
-type HttpUpgradeRegistrar = (
-	event: 'upgrade',
-	listener: (request: IncomingMessage, socket: Socket, head: Buffer) => void
-) => void;
-
 function isBabelSocketRequest(request: IncomingMessage) {
-	const host = request.headers.host ?? 'localhost';
-	const url = new URL(request.url ?? '/', `http://${host}`);
-	return url.pathname === WS_PATH;
+	return request.url?.split('?', 1)[0] === WS_PATH;
 }
 
 function handleUpgrade(request: IncomingMessage, socket: Socket, head: Buffer) {
