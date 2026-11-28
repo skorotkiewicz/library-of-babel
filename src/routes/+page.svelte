@@ -27,6 +27,12 @@
 		'l'
 	];
 	const SHELVES_PER_WALL = 5;
+	const FIRST_SHELF_TOP = 0.63;
+	const SHELF_SPACING = 0.88;
+	const SHELF_THICKNESS = 0.12;
+	const SHELF_BACK = 0.14;
+	const SHELF_DEPTH = 0.78;
+	const SHELF_FRONT = SHELF_BACK + SHELF_DEPTH;
 	const VOLUMES_PER_SHELF = 32;
 	const PAGES_PER_VOLUME = 410;
 	const ALPHABET = 'abcdefghijklmnopqrstuvwxyz, .';
@@ -252,14 +258,16 @@
 	let renderer!: THREE.WebGLRenderer;
 	let roomGroup!: THREE.Group;
 	let remoteGroup!: THREE.Group;
-	let flameLight!: THREE.PointLight;
+	let chandelierLight!: THREE.PointLight;
 	let matFloor!: THREE.MeshStandardMaterial;
 	let matCeil!: THREE.MeshStandardMaterial;
 	let matWall!: THREE.MeshStandardMaterial;
 	let matShelf!: THREE.MeshStandardMaterial;
 	let matTrim!: THREE.MeshStandardMaterial;
 	let matRug!: THREE.MeshStandardMaterial;
-	let matCandle!: THREE.MeshStandardMaterial;
+	let matLampGlass!: THREE.MeshStandardMaterial;
+	let matSconceBrass!: THREE.MeshStandardMaterial;
+	let matSconceShade!: THREE.MeshStandardMaterial;
 	let matPortal!: THREE.MeshStandardMaterial;
 	let matPortalHover!: THREE.MeshStandardMaterial;
 	let matPaperEdge!: THREE.MeshStandardMaterial;
@@ -286,7 +294,6 @@
 	const books: THREE.Mesh[] = [];
 	const hoverables: Hoverable[] = [];
 	const selectionBlockers: THREE.Mesh[] = [];
-	const candleFlames: THREE.Mesh[] = [];
 	const keys = new SvelteSet<string>();
 	const touchKeys = new SvelteMap<number, string>();
 	const remoteUsersById = new SvelteMap<string, RemoteUser>();
@@ -376,7 +383,9 @@
 			matShelf,
 			matTrim,
 			matRug,
-			matCandle,
+			matLampGlass,
+			matSconceBrass,
+			matSconceShade,
 			matPortal,
 			matPortalHover,
 			matPaperEdge
@@ -418,12 +427,12 @@
 		const hemi = new THREE.HemisphereLight(0xffe7c4, 0x2a160a, 1.35);
 		scene.add(hemi);
 
-		flameLight = new THREE.PointLight(0xffca74, 4.6, 48, 1.6);
-		flameLight.position.set(0, 4.55, 0);
-		flameLight.castShadow = true;
-		flameLight.shadow.mapSize.set(1024, 1024);
-		flameLight.shadow.bias = -0.0008;
-		scene.add(flameLight);
+		chandelierLight = new THREE.PointLight(0xffca74, 4.1, 48, 1.6);
+		chandelierLight.position.set(0, 4.55, 0);
+		chandelierLight.castShadow = true;
+		chandelierLight.shadow.mapSize.set(1024, 1024);
+		chandelierLight.shadow.bias = -0.0008;
+		scene.add(chandelierLight);
 
 		const tableLight = new THREE.PointLight(0xffd9a0, 1.6, 14, 2.0);
 		tableLight.position.set(0, 1.7, 0);
@@ -457,10 +466,21 @@
 		});
 		matTrim = new THREE.MeshStandardMaterial({ color: 0xc99a52, roughness: 0.42, metalness: 0.55 });
 		matRug = new THREE.MeshStandardMaterial({ map: rugTexture(), roughness: 0.95 });
-		matCandle = new THREE.MeshStandardMaterial({
-			color: 0xfff0d0,
-			emissive: 0xffb24a,
-			emissiveIntensity: 2.4
+		matLampGlass = new THREE.MeshStandardMaterial({
+			color: 0xffd79a,
+			emissive: 0xffad65,
+			emissiveIntensity: 1.55,
+			roughness: 0.55
+		});
+		matSconceBrass = new THREE.MeshStandardMaterial({
+			color: 0xa57c43,
+			roughness: 0.45,
+			metalness: 0.6
+		});
+		matSconceShade = new THREE.MeshStandardMaterial({
+			color: 0x443a34,
+			emissive: 0xffad65,
+			roughness: 0.58
 		});
 		matPortal = new THREE.MeshStandardMaterial({
 			color: 0xffd28a,
@@ -483,7 +503,7 @@
 		raycaster = new THREE.Raycaster();
 		pointerCenter = new THREE.Vector2(0, 0);
 		bookGeometry = new THREE.BoxGeometry(0.42, 0.68, 0.3);
-		shelfGeometry = new THREE.BoxGeometry(1, 0.12, 0.55);
+		shelfGeometry = new THREE.BoxGeometry(1, SHELF_THICKNESS, SHELF_DEPTH);
 		wallGeometry = new THREE.BoxGeometry(1, WALL_HEIGHT, 0.28);
 		trimGeometry = new THREE.BoxGeometry(1, 0.12, 0.18);
 		portalGeometry = new THREE.PlaneGeometry(DOOR_WIDTH - 0.08, DOOR_HEIGHT - 0.08);
@@ -509,7 +529,7 @@
 			sides.map((side, index) => ({
 				...side,
 				passage: isPassageSide(index),
-				inset: isPassageSide(index) ? 0.14 : 0.91
+				inset: isPassageSide(index) ? 0.14 : SHELF_FRONT
 			})),
 			[
 				{ x: 0, z: 0, radius: 1.05 },
@@ -1016,41 +1036,36 @@
 		}
 
 		const chandelier = new THREE.Group();
+		chandelier.name = 'Library chandelier';
 		chandelier.position.y = 4.55;
-		const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.4, 8), matTrim);
-		chain.position.y = 0.7;
-		chain.castShadow = true;
+		const hubHeight = 0.5;
+		const drop = WALL_HEIGHT - chandelier.position.y - hubHeight;
+		const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, drop, 8), matTrim);
+		chain.position.y = hubHeight + drop / 2;
 		chandelier.add(chain);
-		const ring = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.07, 12, 40), matTrim);
+
+		const ringRadius = 0.95;
+		const ring = new THREE.Mesh(new THREE.TorusGeometry(ringRadius, 0.07, 12, 40), matTrim);
 		ring.rotation.x = Math.PI / 2;
 		ring.castShadow = true;
 		chandelier.add(ring);
-		const innerRing = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.05, 10, 32), matTrim);
-		innerRing.rotation.x = Math.PI / 2;
-		innerRing.position.y = 0.18;
-		innerRing.castShadow = true;
-		chandelier.add(innerRing);
-
-		for (let candleIndex = 0; candleIndex < 8; candleIndex++) {
-			const angle = (candleIndex * Math.PI * 2) / 8;
-			const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.3, 10), matCeil);
-			candle.position.set(Math.cos(angle) * 0.95, 0.2, Math.sin(angle) * 0.95);
-			candle.castShadow = true;
-			chandelier.add(candle);
-
-			const flame = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), matCandle);
-			flame.position.set(Math.cos(angle) * 0.95, 0.4, Math.sin(angle) * 0.95);
-			flame.scale.y = 1.7;
-			flame.castShadow = true;
-			candleFlames.push(flame);
-			chandelier.add(flame);
+		const hub = new THREE.Vector3(0, hubHeight, 0);
+		for (let i = 0; i < 3; i++) {
+			const angle = (i * Math.PI * 2) / 3;
+			const edge = new THREE.Vector3(Math.cos(angle) * ringRadius, 0, Math.sin(angle) * ringRadius);
+			const support = new THREE.Vector3().subVectors(hub, edge);
+			const arm = new THREE.Mesh(
+				new THREE.CylinderGeometry(0.021, 0.021, support.length(), 8),
+				matTrim
+			);
+			arm.position.lerpVectors(edge, hub, 0.5);
+			arm.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), support.normalize());
+			chandelier.add(arm);
 		}
-
-		const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.22, 20, 14), matCandle);
-		lamp.position.y = 0.12;
-		lamp.castShadow = true;
-		candleFlames.push(lamp);
-		chandelier.add(lamp);
+		for (let i = 0; i < 8; i++) {
+			const angle = (i * Math.PI * 2) / 8;
+			addCoveredLamp(chandelier, Math.cos(angle) * ringRadius, 0.07, Math.sin(angle) * ringRadius);
+		}
 		roomGroup.add(chandelier);
 
 		for (let side = 0; side < 6; side++) buildWall(side, q, r);
@@ -1138,35 +1153,41 @@
 		roomGroup.add(label);
 	}
 
+	function addCoveredLamp(group: THREE.Group, x: number, y: number, z: number) {
+		const base = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.065, 0.3), matTrim);
+		base.position.set(x, y + 0.0325, z);
+		const glass = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.28, 0.21), matLampGlass);
+		glass.position.set(x, y + 0.205, z);
+		const cap = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, 0.29), matTrim);
+		cap.position.set(x, y + 0.375, z);
+		group.add(base, glass, cap);
+	}
+
 	function buildSconce(info: (typeof sides)[number], along: number, y: number) {
 		const sconce = new THREE.Group();
-		sconce.position
-			.copy(info.center)
-			.addScaledVector(info.dir, along)
-			.addScaledVector(info.inward, 0.04);
-		sconce.rotation.y = -Math.atan2(info.dir.z, info.dir.x);
+		sconce.name = 'Covered library sconce';
+		const mount = info.center.clone().addScaledVector(info.dir, along);
+		putBox(sconce, mount, info.dir, y, wallGeometry.parameters.depth / 2 - 0.005);
 
-		const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.08, 0.24), matTrim);
-		bracket.position.set(0, y, 0.08);
-		bracket.castShadow = true;
-		sconce.add(bracket);
-
-		const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.08, 0.08, 12), matTrim);
-		cup.position.set(0, y + 0.08, 0.26);
-		cup.castShadow = true;
-		sconce.add(cup);
-
-		const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.24, 10), matCeil);
-		candle.position.set(0, y + 0.24, 0.26);
-		candle.castShadow = true;
-		sconce.add(candle);
-
-		const flame = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), matCandle);
-		flame.position.set(0, y + 0.43, 0.26);
-		flame.scale.y = 1.6;
-		flame.castShadow = true;
-		sconce.add(flame);
-		candleFlames.push(flame);
+		const parts = [
+			{ y: 0.07, z: 0.037, width: 0.23, height: 0.41, depth: 0.073 },
+			{ y: 0, z: 0.145, width: 0.31, height: 0.074, depth: 0.28 },
+			{ y: 0.06, z: 0.247, width: 0.29, height: 0.06, depth: 0.25 },
+			{ y: 0.39, z: 0.247, width: 0.32, height: 0.057, depth: 0.25 }
+		];
+		for (const part of parts) {
+			const mesh = new THREE.Mesh(
+				new THREE.BoxGeometry(part.width, part.height, part.depth),
+				matSconceBrass
+			);
+			mesh.position.set(0, part.y, part.z);
+			sconce.add(mesh);
+		}
+		const shade = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.28, 0.21), matSconceShade);
+		shade.position.set(0, 0.23, 0.247);
+		const light = new THREE.PointLight(matSconceShade.emissive, 0.65, 4.5, 2);
+		light.position.copy(shade.position);
+		sconce.add(shade, light);
 		roomGroup.add(sconce);
 	}
 
@@ -1190,14 +1211,21 @@
 		putBox(bottomTrim, info.center.clone(), info.dir, 0.18, 0.18);
 		roomGroup.add(bottomTrim);
 
-		buildSconce(info, -info.len * 0.28, 3.05);
-		buildSconce(info, info.len * 0.28, 3.05);
+		const aboveShelves = FIRST_SHELF_TOP + (SHELVES_PER_WALL - 1) * SHELF_SPACING + 0.9;
+		buildSconce(info, -info.len * 0.28, aboveShelves);
+		buildSconce(info, info.len * 0.28, aboveShelves);
 
 		for (let shelf = 1; shelf <= SHELVES_PER_WALL; shelf++) {
-			const y = 0.95 + (shelf - 1) * 0.88;
+			const shelfTop = FIRST_SHELF_TOP + (shelf - 1) * SHELF_SPACING;
 			const shelfMesh = new THREE.Mesh(shelfGeometry, matShelf);
 			shelfMesh.scale.set(info.len * 0.9, 1, 1);
-			putBox(shelfMesh, info.center.clone(), info.dir, y - 0.38, 0.52);
+			putBox(
+				shelfMesh,
+				info.center,
+				info.dir,
+				shelfTop - SHELF_THICKNESS / 2,
+				SHELF_BACK + SHELF_DEPTH / 2
+			);
 			shelfMesh.castShadow = true;
 			shelfMesh.receiveShadow = true;
 			roomGroup.add(shelfMesh);
@@ -1228,7 +1256,7 @@
 					.addScaledVector(info.dir, u)
 					.addScaledVector(info.inward, 0.76);
 				book.position.copy(bookCenter);
-				book.position.y = y + height * 0.43;
+				book.position.y = shelfTop + height / 2;
 				orientAlong(book, info.dir);
 				book.castShadow = true;
 				book.receiveShadow = true;
@@ -1309,7 +1337,6 @@
 
 	function clearRoom() {
 		for (const book of books) disposeMaterial((book.userData as BookData).spineMat);
-		candleFlames.length = 0;
 		const reusableGeometries: THREE.BufferGeometry[] = [
 			bookGeometry,
 			shelfGeometry,
@@ -2533,15 +2560,6 @@
 	function animate(now: number) {
 		const dt = movementSeconds(lastFrame, now);
 		lastFrame = now;
-		flameLight.intensity = 4.1 + Math.sin(now * 0.004) * 0.22 + Math.sin(now * 0.011) * 0.08;
-		for (let i = 0; i < candleFlames.length; i++) {
-			const flame = candleFlames[i];
-			const flicker =
-				1 + Math.sin(now * (0.006 + i * 0.0007)) * 0.08 + Math.sin(now * 0.021) * 0.035;
-			flame.scale.y = 1.6 * flicker;
-			const material = flame.material as THREE.MeshStandardMaterial;
-			material.emissiveIntensity = 2.1 + flicker * 0.55;
-		}
 
 		if (sceneIsActive()) {
 			movePlayer(dt);
