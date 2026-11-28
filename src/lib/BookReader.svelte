@@ -2,7 +2,6 @@
 	import { onMount, tick } from 'svelte';
 	import {
 		bookAddressString,
-		compactBookAddressString,
 		generatePageText,
 		PAGE_COLUMN_COUNT,
 		PAGES_PER_VOLUME,
@@ -39,8 +38,8 @@
 	let pageTextElement = $state<HTMLPreElement | null>(null);
 	let closeBookButton = $state<HTMLButtonElement | null>(null);
 	let findInput = $state<HTMLInputElement | null>(null);
-	let openPanel = $state<'find' | 'details' | null>(null);
-	let copyStatus = $state('');
+	let findOpen = $state(false);
+	let addressCopied = $state(false);
 	let manualAddress = $state('');
 	let currentBookPage = $state(1);
 	let currentPageText = $state('');
@@ -49,7 +48,6 @@
 	let searchMatches = $state<TextMatch[]>([]);
 	let activeSearchMatch = $state(-1);
 	let pageSegments = $state<TextSegment[]>([]);
-	let currentBookAddress = $derived(compactBookAddressString(currentBook, currentBookPage));
 
 	onMount(() => {
 		currentBookPage = initialPage;
@@ -59,7 +57,7 @@
 	});
 
 	function renderPage(searchOffset: number | undefined = undefined) {
-		copyStatus = '';
+		addressCopied = false;
 		manualAddress = '';
 		currentBookPage = clamp(parseIntSafe(currentBookPage, 1), 1, PAGES_PER_VOLUME);
 		currentPageText = generatePageText(currentBook, currentBookPage);
@@ -164,9 +162,9 @@
 		renderPage();
 	}
 
-	function togglePanel(panel: 'find' | 'details') {
-		openPanel = openPanel === panel ? null : panel;
-		if (openPanel === 'find') void tick().then(() => findInput?.focus());
+	function toggleFind() {
+		findOpen = !findOpen;
+		if (findOpen) void tick().then(() => findInput?.focus());
 	}
 
 	function setPageFromInput(input: HTMLInputElement) {
@@ -176,14 +174,17 @@
 	}
 
 	async function copyCurrentAddress() {
-		const text = `${bookAddressString(currentBook, currentBookPage)}\n${currentBook.title}`;
+		const page = currentBookPage;
+		const text = `${bookAddressString(currentBook, page)}\n${currentBook.title}`;
 		try {
 			await navigator.clipboard.writeText(text);
+			if (page !== currentBookPage) return;
 			manualAddress = '';
-			copyStatus = 'Address copied.';
+			addressCopied = true;
 		} catch {
+			if (page !== currentBookPage) return;
 			manualAddress = text;
-			copyStatus = 'Select the address to copy it.';
+			addressCopied = false;
 		}
 	}
 </script>
@@ -197,19 +198,15 @@
 			</span>
 		</div>
 		<div class="reader-actions">
-			<button type="button" aria-expanded={openPanel === 'find'} onclick={() => togglePanel('find')}
-				>Find</button
-			>
-			<button
-				type="button"
-				aria-expanded={openPanel === 'details'}
-				onclick={() => togglePanel('details')}>Details</button
-			>
+			<button type="button" aria-expanded={findOpen} onclick={toggleFind}>Find</button>
+			<button type="button" onclick={copyCurrentAddress}>
+				<span aria-live="polite">{addressCopied ? 'Address copied' : 'Copy address'}</span>
+			</button>
 			<button type="button" bind:this={closeBookButton} onclick={onClose}>Back to library</button>
 		</div>
 	</header>
 
-	{#if openPanel === 'find'}
+	{#if findOpen}
 		<div class="reader-panel reader-find" role="search" aria-label="Find on this page">
 			<input
 				type="search"
@@ -255,17 +252,13 @@
 				>
 			</div>
 		</div>
-	{:else if openPanel === 'details'}
-		<div class="reader-panel reader-details">
-			<div class="address small">{currentBookAddress}</div>
-			<div class="reader-actions">
-				<button type="button" onclick={copyCurrentAddress}>Copy address</button>
-				<span class="small" role="status">{copyStatus}</span>
-			</div>
-			{#if manualAddress}
-				<textarea readonly rows="2" aria-label="Full book address" value={manualAddress}></textarea>
-			{/if}
-			<span class="small">Alphabet: 26 letters, comma, period, and space.</span>
+	{/if}
+	{#if manualAddress}
+		<div class="reader-panel reader-copy">
+			<label class="small">
+				Select the address to copy it.
+				<textarea readonly rows="2" value={manualAddress}></textarea>
+			</label>
 		</div>
 	{/if}
 
@@ -405,12 +398,12 @@
 		white-space: nowrap;
 	}
 
-	.reader-details {
+	.reader-copy label {
 		display: grid;
 		gap: 8px;
 	}
 
-	.reader-details textarea {
+	.reader-copy textarea {
 		box-sizing: border-box;
 		width: 100%;
 		background: var(--bg);
