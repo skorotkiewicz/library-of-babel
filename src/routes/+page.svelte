@@ -2246,13 +2246,11 @@
 
 	.hud-look-icon {
 		box-sizing: border-box;
-		width: 16px;
-		height: 16px;
+		width: 12px;
+		height: 17px;
 		border: 1px solid currentColor;
-		border-radius: 50%;
-		background:
-			linear-gradient(currentColor, currentColor) center / 8px 1px no-repeat,
-			linear-gradient(currentColor, currentColor) center / 1px 8px no-repeat;
+		border-radius: 6px;
+		background: linear-gradient(currentColor, currentColor) center 3px / 1px 4px no-repeat;
 	}
 
 	.hud-hint {
