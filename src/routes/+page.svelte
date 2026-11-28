@@ -11,6 +11,8 @@
 	const DOOR_HEIGHT = 3.24;
 	const EYE_HEIGHT = 1.65;
 	const MOUSE_LOOK_SPEED = 0.0022;
+	const WALK_SPEED = 3.8;
+	const SPRINT_SPEED = 6.4;
 	const PLAY_KEYS = [
 		'w',
 		'a',
@@ -430,6 +432,7 @@
 		chandelierLight = new THREE.PointLight(0xffca74, 4.1, 48, 1.6);
 		chandelierLight.position.set(0, 4.55, 0);
 		chandelierLight.castShadow = true;
+		chandelierLight.shadow.autoUpdate = false;
 		chandelierLight.shadow.mapSize.set(1024, 1024);
 		chandelierLight.shadow.bias = -0.0008;
 		scene.add(chandelierLight);
@@ -503,6 +506,10 @@
 		raycaster = new THREE.Raycaster();
 		pointerCenter = new THREE.Vector2(0, 0);
 		bookGeometry = new THREE.BoxGeometry(0.42, 0.68, 0.3);
+		// The first four faces share the paper material, and both covers share the spine.
+		bookGeometry.clearGroups();
+		bookGeometry.addGroup(0, 24, 0);
+		bookGeometry.addGroup(24, 12, 1);
 		shelfGeometry = new THREE.BoxGeometry(1, SHELF_THICKNESS, SHELF_DEPTH);
 		wallGeometry = new THREE.BoxGeometry(1, WALL_HEIGHT, 0.28);
 		trimGeometry = new THREE.BoxGeometry(1, 0.12, 0.18);
@@ -1070,6 +1077,7 @@
 
 		for (let side = 0; side < 6; side++) buildWall(side, q, r);
 		roomGroup.updateMatrixWorld(true);
+		chandelierLight.shadow.needsUpdate = true;
 	}
 
 	function buildWall(index: number, q: bigint, r: bigint) {
@@ -1185,8 +1193,9 @@
 		}
 		const shade = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.28, 0.21), matSconceShade);
 		shade.position.set(0, 0.23, 0.247);
-		const light = new THREE.PointLight(matSconceShade.emissive, 0.65, 4.5, 2);
+		const light = new THREE.PointLight(matSconceShade.emissive, 12, 7, 2);
 		light.position.copy(shade.position);
+		light.position.z += shade.geometry.parameters.depth / 3;
 		sconce.add(shade, light);
 		roomGroup.add(sconce);
 	}
@@ -1248,7 +1257,7 @@
 					roughness: 0.6,
 					metalness: 0.08
 				});
-				const faces = [matPaperEdge, matPaperEdge, matPaperEdge, matPaperEdge, spineMat, spineMat];
+				const faces = [matPaperEdge, spineMat];
 				const book = new THREE.Mesh(bookGeometry, faces) as unknown as Hoverable;
 				book.scale.set(width / 0.42, height / 0.68, depth / 0.3);
 				const bookCenter = info.center
@@ -1538,7 +1547,7 @@
 		const moving = forward !== 0 || sideways !== 0;
 		const sprinting = moving && pressed('shift');
 		if (!moving || !dt) return;
-		const speed = ((sprinting ? 5.2 : 3.1) * dt) / Math.hypot(forward, sideways);
+		const speed = ((sprinting ? SPRINT_SPEED : WALK_SPEED) * dt) / Math.hypot(forward, sideways);
 		const sin = Math.sin(yaw),
 			cos = Math.cos(yaw);
 		const { position, crossing } = roomNavigator.move(camera.position, {
@@ -2015,11 +2024,13 @@
 		const avatar = remoteAvatars.get(id);
 		if (!avatar) return;
 		remoteGroup.remove(avatar.group);
+		chandelierLight.shadow.needsUpdate = true;
 		disposeObject(avatar.group);
 		remoteAvatars.delete(id);
 	}
 
 	function clearRemoteUsers() {
+		if (remoteAvatars.size > 0) chandelierLight.shadow.needsUpdate = true;
 		for (const avatar of remoteAvatars.values()) {
 			remoteGroup?.remove(avatar.group);
 			disposeObject(avatar.group);
@@ -2567,6 +2578,7 @@
 			sendLocalState();
 		}
 		updateRemoteAvatars();
+		if (remoteAvatars.size > 0) chandelierLight.shadow.needsUpdate = true;
 		renderer.render(scene, camera);
 		frameId = requestAnimationFrame(animate);
 	}
