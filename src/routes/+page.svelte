@@ -1846,6 +1846,16 @@
 							aria-expanded={hudPanel === 'tools'}
 							onclick={() => toggleHudPanel('tools')}>Tools</button
 						>
+						<button
+							class="hud-look-button"
+							type="button"
+							aria-label="Mouse look"
+							aria-pressed={lookLocked}
+							title={lookLocked ? 'Release mouse (Esc)' : 'Enable mouse look'}
+							onclick={() => (lookLocked ? releaseLookLock() : requestLookLock())}
+						>
+							<span class="hud-look-icon" aria-hidden="true"></span>
+						</button>
 					</div>
 					{#if lookHint}<p class="small hud-hint" role="status">{lookHint}</p>{/if}
 					{#if hudPanel === 'search'}
@@ -2225,6 +2235,24 @@
 	.hud button[aria-pressed='true'] {
 		background: rgba(255, 223, 140, 0.14);
 		color: var(--gold-2);
+	}
+
+	.hud .hud-look-button {
+		display: inline-grid;
+		place-items: center;
+		width: 36px;
+		padding: 0;
+	}
+
+	.hud-look-icon {
+		box-sizing: border-box;
+		width: 16px;
+		height: 16px;
+		border: 1px solid currentColor;
+		border-radius: 50%;
+		background:
+			linear-gradient(currentColor, currentColor) center / 8px 1px no-repeat,
+			linear-gradient(currentColor, currentColor) center / 1px 8px no-repeat;
 	}
 
 	.hud-hint {
