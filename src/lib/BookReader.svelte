@@ -7,6 +7,7 @@
 		PAGES_PER_VOLUME,
 		type Book
 	} from './books';
+	import { bookShareHash, type BookSearchRecipe } from './book-share';
 	import { clamp, parseIntSafe } from './numbers';
 
 	let {
@@ -14,12 +15,14 @@
 		initialPage,
 		initialSearch,
 		initialSearchOffset,
+		shareRecipe,
 		onClose
 	}: {
 		book: Book;
 		initialPage: number;
 		initialSearch: string;
 		initialSearchOffset?: number;
+		shareRecipe?: BookSearchRecipe;
 		onClose: () => void;
 	} = $props();
 
@@ -39,8 +42,9 @@
 	let closeBookButton = $state<HTMLButtonElement | null>(null);
 	let findInput = $state<HTMLInputElement | null>(null);
 	let findOpen = $state(false);
-	let addressCopied = $state(false);
-	let manualAddress = $state('');
+	type CopyKind = 'address' | 'link';
+	let copied = $state<CopyKind | null>(null);
+	let manualCopy = $state<{ kind: CopyKind; text: string } | null>(null);
 	let currentBookPage = $state(1);
 	let currentPageText = $state('');
 	let searchQuery = $state('');
@@ -57,8 +61,8 @@
 	});
 
 	function renderPage(searchOffset: number | undefined = undefined) {
-		addressCopied = false;
-		manualAddress = '';
+		copied = null;
+		manualCopy = null;
 		currentBookPage = clamp(parseIntSafe(currentBookPage, 1), 1, PAGES_PER_VOLUME);
 		currentPageText = generatePageText(currentBook, currentBookPage);
 		activeSearchMatch = -1;
@@ -100,7 +104,10 @@
 		return offset + Math.floor(offset / PAGE_COLUMN_COUNT);
 	}
 
-	function renderSearchHighlights(scrollToMatch = false, searchOffset: number | undefined = undefined) {
+	function renderSearchHighlights(
+		scrollToMatch = false,
+		searchOffset: number | undefined = undefined
+	) {
 		searchMatches = findTextMatches(currentPageText, searchQuery, searchOffset);
 		if (searchOffset !== undefined) {
 			const target = pageTextIndex(searchOffset);
@@ -173,18 +180,23 @@
 		input.value = String(currentBookPage);
 	}
 
-	async function copyCurrentAddress() {
+	async function copyBookInfo(kind: CopyKind) {
 		const page = currentBookPage;
-		const text = `${bookAddressString(currentBook, page)}\n${currentBook.title}`;
+		const text =
+			kind === 'link'
+				? window.location.origin +
+					window.location.pathname +
+					bookShareHash(currentBook, page, shareRecipe)
+				: `${bookAddressString(currentBook, page)}\n${currentBook.title}`;
 		try {
 			await navigator.clipboard.writeText(text);
 			if (page !== currentBookPage) return;
-			manualAddress = '';
-			addressCopied = true;
+			manualCopy = null;
+			copied = kind;
 		} catch {
 			if (page !== currentBookPage) return;
-			manualAddress = text;
-			addressCopied = false;
+			manualCopy = { kind, text };
+			copied = null;
 		}
 	}
 </script>
@@ -199,8 +211,11 @@
 		</div>
 		<div class="reader-actions">
 			<button type="button" aria-expanded={findOpen} onclick={toggleFind}>Find</button>
-			<button type="button" onclick={copyCurrentAddress}>
-				<span aria-live="polite">{addressCopied ? 'Address copied' : 'Copy address'}</span>
+			<button type="button" onclick={() => copyBookInfo('address')}>
+				<span aria-live="polite">{copied === 'address' ? 'Address copied' : 'Copy address'}</span>
+			</button>
+			<button type="button" onclick={() => copyBookInfo('link')}>
+				<span aria-live="polite">{copied === 'link' ? 'Link copied' : 'Copy page link'}</span>
 			</button>
 			<button type="button" bind:this={closeBookButton} onclick={onClose}>Back to library</button>
 		</div>
@@ -253,11 +268,11 @@
 			</div>
 		</div>
 	{/if}
-	{#if manualAddress}
+	{#if manualCopy}
 		<div class="reader-panel reader-copy">
 			<label class="small">
-				Select the address to copy it.
-				<textarea readonly rows="2" value={manualAddress}></textarea>
+				Select the {manualCopy.kind} to copy it.
+				<textarea readonly rows="2" value={manualCopy.text}></textarea>
 			</label>
 		</div>
 	{/if}

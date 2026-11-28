@@ -15,7 +15,7 @@ const PAGE_RADIX = BigInt(ALPHABET.length);
 const PAGE_HALF_SYMBOL_COUNT = PAGE_SYMBOL_COUNT / 2;
 const PAGE_HALF_SPACE = PAGE_RADIX ** BigInt(PAGE_HALF_SYMBOL_COUNT);
 const PAGE_SPACE = PAGE_HALF_SPACE * PAGE_HALF_SPACE;
-const PAGES_PER_ROOM = BigInt(
+export const PAGES_PER_ROOM = BigInt(
 	BOOK_WALL_COUNT * SHELVES_PER_WALL * VOLUMES_PER_SHELF * PAGES_PER_VOLUME
 );
 const PAGE_LCG_A = PAGE_SPACE - (1n << 1024n) + 2n;
@@ -81,17 +81,20 @@ export function generatePageText(book: Book, page: number) {
 
 function pageAddressIndex(book: Book, page: number) {
 	const roomIndex = cantorPair(signedToNatural(book.q), signedToNatural(book.r));
+	return (roomIndex * PAGES_PER_ROOM + bookPageSlot(book, page)) % PAGE_SPACE;
+}
+
+export function bookPageSlot(book: Book, page: number) {
 	const wallIndex = BigInt(book.wall - 1);
 	const shelfIndex = BigInt(book.shelf - 1);
 	const volumeIndex = BigInt(book.volume - 1);
 	const pageIndex = BigInt(clamp(parseIntSafe(page, 1), 1, PAGES_PER_VOLUME) - 1);
-	const bookPageIndex =
+	return (
 		((wallIndex * BigInt(SHELVES_PER_WALL) + shelfIndex) * BigInt(VOLUMES_PER_SHELF) +
 			volumeIndex) *
 			BigInt(PAGES_PER_VOLUME) +
-		pageIndex;
-
-	return (roomIndex * PAGES_PER_ROOM + bookPageIndex) % PAGE_SPACE;
+		pageIndex
+	);
 }
 
 export function findTextInLibrary(
@@ -184,9 +187,11 @@ function invertPageState(pageState: bigint) {
 }
 
 function decodePageAddress(index: bigint): LibrarySearchResult {
-	let bookPageIndex = index % PAGES_PER_ROOM;
-	const roomIndex = index / PAGES_PER_ROOM;
+	const [q, r] = cantorUnpair(index / PAGES_PER_ROOM);
+	return bookPageAtSlot({ q: naturalToSigned(q), r: naturalToSigned(r) }, index % PAGES_PER_ROOM);
+}
 
+export function bookPageAtSlot({ q, r }: Room, bookPageIndex: bigint): LibrarySearchResult {
 	const page = Number(bookPageIndex % BigInt(PAGES_PER_VOLUME)) + 1;
 	bookPageIndex /= BigInt(PAGES_PER_VOLUME);
 	const volume = Number(bookPageIndex % BigInt(VOLUMES_PER_SHELF)) + 1;
@@ -194,9 +199,6 @@ function decodePageAddress(index: bigint): LibrarySearchResult {
 	const shelf = Number(bookPageIndex % BigInt(SHELVES_PER_WALL)) + 1;
 	bookPageIndex /= BigInt(SHELVES_PER_WALL);
 	const wall = Number(bookPageIndex) + 1;
-	const [naturalQ, naturalR] = cantorUnpair(roomIndex);
-	const q = naturalToSigned(naturalQ);
-	const r = naturalToSigned(naturalR);
 
 	const book = {
 		type: 'book' as const,
@@ -247,11 +249,11 @@ function modularInverse(value: bigint, modulus: bigint) {
 	return positiveMod(previousCoefficient, modulus);
 }
 
-function signedToNatural(value: bigint) {
+export function signedToNatural(value: bigint) {
 	return value >= 0n ? value * 2n : -value * 2n - 1n;
 }
 
-function naturalToSigned(value: bigint) {
+export function naturalToSigned(value: bigint) {
 	return value % 2n === 0n ? value / 2n : -(value + 1n) / 2n;
 }
 

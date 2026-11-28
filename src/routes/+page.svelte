@@ -3,6 +3,7 @@
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import * as THREE from 'three';
 	import BookReader from '$lib/BookReader.svelte';
+	import { readBookShare, type BookSearchRecipe } from '$lib/book-share';
 	import LibrarySearchOptions from '$lib/LibrarySearchOptions.svelte';
 	import RoomChat, { type ChatMessage } from '$lib/RoomChat.svelte';
 	import StartMenu from '$lib/StartMenu.svelte';
@@ -160,7 +161,9 @@
 		page: number;
 		search: string;
 		searchOffset?: number;
+		shareRecipe?: BookSearchRecipe;
 	} | null>(null);
+	let sharedReaderNeedsAudio = false;
 	let bookOpen = $derived(bookSession !== null);
 	let documentOpen = $state<TableDocumentKind | null>(null);
 	let jumpOpen = $state(false);
@@ -281,9 +284,10 @@
 		}
 
 		setupScene();
-		makeRoom(parseRoomCoordinate(startQ), parseRoomCoordinate(startR));
+		if (!openSharedPage()) makeRoom(parseRoomCoordinate(startQ), parseRoomCoordinate(startR));
 		frameId = requestAnimationFrame(animate);
 
+		window.addEventListener('hashchange', openSharedPage);
 		window.addEventListener('keydown', handleKeydown);
 		window.addEventListener('keyup', handleKeyup);
 		window.addEventListener('mousemove', handleMouseMove);
@@ -308,6 +312,7 @@
 		cancelAnimationFrame(frameId);
 		disconnectRealtime();
 		audio.destroyRoomAudio();
+		window.removeEventListener('hashchange', openSharedPage);
 		releaseLookLock();
 		document.removeEventListener('pointerlockchange', handleLookLock);
 		document.removeEventListener('pointerlockerror', lookCaptureFailed);
@@ -1481,15 +1486,31 @@
 		book: Book,
 		page = 1,
 		search = '',
-		searchOffset: number | undefined = undefined
+		searchOffset: number | undefined = undefined,
+		shareRecipe?: BookSearchRecipe
 	) {
 		releaseLookLock();
 		keys.clear();
 		documentOpen = null;
-		bookSession = { book, page, search, searchOffset };
+		bookSession = { book, page, search, searchOffset, shareRecipe };
+	}
+
+	function openSharedPage() {
+		const shared = readBookShare(window.location.hash);
+		if (!shared) return false;
+		if (startOpen) sharedReaderNeedsAudio = true;
+		startOpen = false;
+		jumpToRoom(shared.book.q, shared.book.r);
+		openBook(shared.book, shared.page, '', undefined, shared.recipe);
+		connectRealtime();
+		return true;
 	}
 
 	function closeModals() {
+		if (sharedReaderNeedsAudio) {
+			sharedReaderNeedsAudio = false;
+			audio.startLibraryAudio();
+		}
 		bookSession = null;
 		documentOpen = null;
 		jumpOpen = false;
@@ -1551,7 +1572,11 @@
 				connectRealtime();
 			}
 			jumpToRoom(book.q, book.r);
-			openBook(book, page, normalized.text, result.offset);
+			openBook(book, page, normalized.text, result.offset, {
+				text: normalized.text,
+				mode: librarySearchMode,
+				firstLine: startOnFirstLine
+			});
 			librarySearchStatus = `Wall ${book.wall} · Shelf ${book.shelf} · Volume ${book.volume} · Page ${page}`;
 			hudPanel = 'search';
 			const line = Math.floor(result.offset / PAGE_COLUMN_COUNT) + 1;
@@ -2153,6 +2178,7 @@
 				initialPage={bookSession.page}
 				initialSearch={bookSession.search}
 				initialSearchOffset={bookSession.searchOffset}
+				shareRecipe={bookSession.shareRecipe}
 				onClose={closeModals}
 			/>
 		{/key}
