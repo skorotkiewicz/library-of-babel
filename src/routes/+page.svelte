@@ -198,11 +198,13 @@
 	let pageTextElement = $state<HTMLPreElement | null>(null);
 	let chatLogElement = $state<HTMLDivElement | null>(null);
 	let enterButton = $state<HTMLButtonElement | null>(null);
+	let startPanelHeading = $state<HTMLHeadingElement | null>(null);
 	let lookButton = $state<HTMLButtonElement | null>(null);
 	let closeBookButton = $state<HTMLButtonElement | null>(null);
 	let jumpInput = $state<HTMLInputElement | null>(null);
 
 	let startOpen = $state(true);
+	let startView = $state<'menu' | 'search' | 'room'>('menu');
 	let startQ = $state('0');
 	let startR = $state('0');
 	let playerName = $state('');
@@ -215,7 +217,7 @@
 	let currentBookPage = $state(1);
 	let currentPageText = $state('');
 	let librarySearchQuery = $state('');
-	let librarySearchStatus = $state('Search computes a location directly.');
+	let librarySearchStatus = $state('');
 	let searchQuery = $state('');
 	let searchStatus = $state('No search');
 	let searchMatches = $state<TextMatch[]>([]);
@@ -245,10 +247,12 @@
 	let canSendChat = $derived(wsStatus === 'online' && chatDraft.trim().length > 0);
 	let audioButtonLabel = $derived(
 		audioStatus === 'on'
-			? 'Mute room'
+			? 'Ambient sound on'
 			: audioStatus === 'starting'
-				? 'Starting audio'
-				: 'Room audio'
+				? 'Starting ambient sound'
+				: audioStatus === 'unavailable'
+					? 'Ambient sound unavailable'
+					: 'Ambient sound off'
 	);
 	let displayPlayerName = $derived(normalizedPlayerName());
 	let connectionLabel = $derived(
@@ -1437,7 +1441,8 @@
 
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {
-			if (bookOpen || jumpOpen) closeModals();
+			if (startOpen && startView !== 'menu') showStartView('menu');
+			else if (bookOpen || jumpOpen) closeModals();
 			else releaseLookLock();
 			return;
 		}
@@ -1637,7 +1642,8 @@
 				hovered.userData.spineMat.emissive.setHex(0x6a410f);
 				hovered.userData.spineMat.emissiveIntensity = 0.85;
 				hovered.material = hovered.userData.baseMaterial ?? hovered.material;
-				hoverText = `“${hovered.userData.title}” · ${touchControls ? 'Tap to open' : 'Press E to open'}`;
+				const { title, wall, shelf, volume } = hovered.userData;
+				hoverText = `“${title}” — Wall ${wall}, Shelf ${shelf}, Volume ${volume}`;
 			} else if (hovered.userData.type === 'portal') {
 				hovered.material = matPortalHover;
 				hoverText = `${hovered.userData.label} · ${touchControls ? 'Walk through or tap' : 'Walk through or press E'}`;
@@ -1770,6 +1776,13 @@
 		jumpOpen = false;
 		keys.clear();
 		void tick().then(() => lookButton?.focus());
+	}
+
+	function showStartView(view: typeof startView) {
+		startView = view;
+		void tick().then(() => {
+			if (startOpen) (view === 'menu' ? enterButton : startPanelHeading)?.focus();
+		});
 	}
 
 	function enterLibrary() {
@@ -2218,7 +2231,6 @@
 
 		const previous = roomAudioLayer;
 		const next = createRoomAudioLayer(room);
-		roomAudioLayer = next;
 
 		const now = context.currentTime;
 		next.output.gain.setValueAtTime(0, now);
@@ -2261,6 +2273,7 @@
 		const palette = createRoomAudioPalette(random);
 		startRoomDrone(layer, palette, random);
 		startRoomAir(layer, textureRandom);
+		roomAudioLayer = layer;
 		scheduleRoomMelody(layer, palette, random);
 		schedulePaperTexture(layer, textureRandom);
 		return layer;
@@ -2740,54 +2753,66 @@
 		<div class="start" role="dialog" aria-modal="true" aria-labelledby="start-title">
 			<section class="start-card">
 				<h1 id="start-title">Library<br />of Babel</h1>
-				<p class="subtitle">Explore hexagonal rooms, open books, or look up a passage by text.</p>
-				<button class="primary-action" type="button" bind:this={enterButton} onclick={enterLibrary}
-					>Enter the library</button
-				>
-				<details class="start-options">
-					<summary>Choose a starting room or reader name</summary>
-					<div class="row start-controls">
-						<label
-							>Q coordinate <input
-								class="coordinate-input"
-								type="text"
-								bind:value={startQ}
-							/></label
+				{#if startView === 'menu'}
+					<p class="subtitle">Explore hexagonal rooms and open books on the shelves.</p>
+					<div class="start-menu">
+						<button
+							class="primary-action"
+							type="button"
+							bind:this={enterButton}
+							onclick={enterLibrary}
 						>
-						<label
-							>R coordinate <input
-								class="coordinate-input"
-								type="text"
-								bind:value={startR}
-							/></label
+							Enter the library
+						</button>
+						<button type="button" onclick={() => showStartView('search')}>Find a passage</button>
+						<button type="button" onclick={() => showStartView('room')}
+							>Choose a starting room</button
 						>
-						<label
-							>Reader name <input
-								class="name-input"
-								type="text"
-								bind:value={playerName}
-								maxlength="32"
-								autocomplete="nickname"
-							/></label
-						>
-						<button type="button" onclick={randomStartRoom}>Random room</button>
 					</div>
-				</details>
-				<form class="library-search start-search" onsubmit={searchEntireLibrary}>
-					<label
-						>Find
-						<input
-							class="library-search-input"
-							type="search"
-							bind:value={librarySearchQuery}
-							placeholder="Text in the library"
-							autocomplete="off"
-							maxlength={PAGE_SYMBOL_COUNT}
-						/></label
+				{:else}
+					<h2 class="hud-title" tabindex="-1" bind:this={startPanelHeading}>
+						{startView === 'search' ? 'Find a passage' : 'Choose a starting room'}
+					</h2>
+					{#if startView === 'search'}
+						<form class="start-fields" onsubmit={searchEntireLibrary}>
+							<label>
+								Passage text
+								<input
+									type="search"
+									bind:value={librarySearchQuery}
+									autocomplete="off"
+									maxlength={PAGE_SYMBOL_COUNT}
+								/>
+							</label>
+							<button class="primary-action" type="submit" disabled={!canSearchLibrary}
+								>Find and open book</button
+							>
+							<div class="small search-result-status" role="status">{librarySearchStatus}</div>
+						</form>
+					{:else}
+						<form
+							class="start-fields"
+							onsubmit={(event) => {
+								event.preventDefault();
+								enterLibrary();
+							}}
+						>
+							<div class="start-coordinates">
+								<label>Room Q <input type="text" bind:value={startQ} /></label>
+								<label>Room R <input type="text" bind:value={startR} /></label>
+							</div>
+							<button type="button" onclick={randomStartRoom}>Pick a random room</button>
+							<label>
+								Reader name
+								<input type="text" bind:value={playerName} maxlength="32" autocomplete="nickname" />
+							</label>
+							<button class="primary-action" type="submit">Enter this room</button>
+						</form>
+					{/if}
+					<button class="start-back" type="button" onclick={() => showStartView('menu')}
+						>Back to menu</button
 					>
-					<button type="submit" disabled={!canSearchLibrary}>Search all</button>
-					<div class="small search-result-status">{librarySearchStatus}</div>
-				</form>
+				{/if}
 			</section>
 		</div>
 	{/if}
@@ -2815,74 +2840,79 @@
 							type="button"
 							bind:this={lookButton}
 							onclick={() => (lookLocked ? releaseLookLock() : requestLookLock())}
-							>{lookLocked ? 'Release mouse (Esc)' : 'Capture mouse'}</button
-						>
-						<button type="button" onclick={openJumpModal}>Jump to room</button>
-						<button
-							class="audio-button"
-							type="button"
-							aria-pressed={audioEnabled}
-							disabled={audioStatus === 'starting' || audioStatus === 'unavailable'}
-							onclick={toggleRoomAudio}>{audioButtonLabel}</button
+							>{lookLocked ? 'Release mouse (Esc)' : 'Enable mouse look'}</button
 						>
 					</div>
 					{#if lookHint}<p class="small" role="status">{lookHint}</p>{/if}
-					<details class="room-search">
-						<summary>Search the library</summary>
-						<form class="library-search" onsubmit={searchEntireLibrary}>
-							<label
-								>Find
-								<input
-									class="library-search-input"
-									type="search"
-									bind:value={librarySearchQuery}
-									placeholder="Text in the library"
-									autocomplete="off"
-									maxlength={PAGE_SYMBOL_COUNT}
-								/></label
-							>
-							<button type="submit" disabled={!canSearchLibrary}>Search all</button>
-							<div class="small search-result-status">{librarySearchStatus}</div>
-						</form>
-					</details>
-					<details class="help">
-						<summary>Controls</summary>
-						<dl class="control-guide">
-							<div>
-								<dt>Move</dt>
-								<dd>WASD or arrows</dd>
-							</div>
-							<div>
-								<dt>Sprint</dt>
-								<dd>Hold Shift while moving</dd>
-							</div>
-							<div>
-								<dt>Look</dt>
-								<dd>Drag the scene, capture the mouse, or use I J K L</dd>
-							</div>
-							<div>
-								<dt>Use</dt>
-								<dd>Press E, click, or tap a book or passage</dd>
-							</div>
-							<div>
-								<dt>Release mouse</dt>
-								<dd>Esc</dd>
-							</div>
-						</dl>
-						<div class="row">
-							<button type="button" onclick={() => jumpToRoom(0n, 0n)}>Return to origin</button>
-							<button type="button" aria-pressed={footstepsEnabled} onclick={toggleFootsteps}
-								>Footsteps</button
-							>
+					<details class="room-tools">
+						<summary>Room tools</summary>
+						<div class="row hud-actions">
+							<button type="button" onclick={openJumpModal}>Jump to room</button>
 							<button
+								class="audio-button"
 								type="button"
-								aria-pressed={touchControls}
-								onclick={() => {
-									clearMovement();
-									touchControls = !touchControls;
-								}}>On-screen movement</button
+								aria-pressed={audioEnabled}
+								disabled={audioStatus === 'starting' || audioStatus === 'unavailable'}
+								onclick={toggleRoomAudio}>{audioButtonLabel}</button
 							>
 						</div>
+						<details class="room-search">
+							<summary>Search the library</summary>
+							<form class="library-search" onsubmit={searchEntireLibrary}>
+								<label
+									>Find
+									<input
+										class="library-search-input"
+										type="search"
+										bind:value={librarySearchQuery}
+										placeholder="Text in the library"
+										autocomplete="off"
+										maxlength={PAGE_SYMBOL_COUNT}
+									/></label
+								>
+								<button type="submit" disabled={!canSearchLibrary}>Search all</button>
+								<div class="small search-result-status">{librarySearchStatus}</div>
+							</form>
+						</details>
+						<details class="help">
+							<summary>Controls</summary>
+							<dl class="control-guide">
+								<div>
+									<dt>Move</dt>
+									<dd>WASD or arrows</dd>
+								</div>
+								<div>
+									<dt>Sprint</dt>
+									<dd>Hold Shift while moving</dd>
+								</div>
+								<div>
+									<dt>Look</dt>
+									<dd>Drag the scene, capture the mouse, or use I J K L</dd>
+								</div>
+								<div>
+									<dt>Use</dt>
+									<dd>Press E, click, or tap a book or passage</dd>
+								</div>
+								<div>
+									<dt>Release mouse</dt>
+									<dd>Esc</dd>
+								</div>
+							</dl>
+							<div class="row">
+								<button type="button" onclick={() => jumpToRoom(0n, 0n)}>Return to origin</button>
+								<button type="button" aria-pressed={footstepsEnabled} onclick={toggleFootsteps}
+									>Footsteps</button
+								>
+								<button
+									type="button"
+									aria-pressed={touchControls}
+									onclick={() => {
+										clearMovement();
+										touchControls = !touchControls;
+									}}>On-screen movement</button
+								>
+							</div>
+						</details>
 					</details>
 				</div>
 			</div>
@@ -3194,7 +3224,7 @@
 	}
 
 	.start-card {
-		width: min(760px, calc(100vw - 32px));
+		width: min(480px, calc(100vw - 32px));
 		box-sizing: border-box;
 		border: 1px solid var(--line);
 		border-radius: 8px;
@@ -3240,7 +3270,33 @@
 		align-items: center;
 	}
 
-	.start-controls label,
+	.start-menu,
+	.start-fields,
+	.start-fields label,
+	.start-coordinates {
+		display: grid;
+		gap: 10px;
+	}
+
+	.start-coordinates {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.start-fields input {
+		width: 100%;
+		min-width: 0;
+	}
+
+	.start-menu button,
+	.start-fields button,
+	.start-back {
+		min-height: 44px;
+	}
+
+	.start-back {
+		margin-top: 12px;
+	}
+
 	.modal-main label {
 		display: inline-flex;
 		align-items: center;
@@ -3253,20 +3309,12 @@
 		text-align: center;
 	}
 
-	.name-input {
-		width: 150px;
-	}
-
 	.library-search {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 10px;
 		align-items: center;
 		margin-top: 10px;
-	}
-
-	.start-search {
-		margin-top: 16px;
 	}
 
 	.library-search label {
@@ -3338,7 +3386,7 @@
 
 	.help,
 	.room-search,
-	.start-options {
+	.room-tools {
 		margin-top: 12px;
 		padding-top: 10px;
 		border-top: 1px solid var(--line);
@@ -3347,10 +3395,6 @@
 	summary {
 		cursor: pointer;
 		color: var(--gold-2);
-	}
-
-	.start-options .row {
-		margin-top: 10px;
 	}
 
 	.control-guide {
