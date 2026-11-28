@@ -2,11 +2,28 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import * as THREE from 'three';
+	import { createRoomNavigator, movementSeconds, PASSAGE_EXIT_DEPTH } from '$lib/navigation';
 
 	const HEX_R = 11.4;
 	const APOTHEM = HEX_R * Math.cos(Math.PI / 6);
 	const WALL_HEIGHT = 6.2;
 	const DOOR_WIDTH = 3.0;
+	const DOOR_HEIGHT = 3.24;
+	const PLAY_KEYS = [
+		'w',
+		'a',
+		's',
+		'd',
+		'arrowup',
+		'arrowdown',
+		'arrowleft',
+		'arrowright',
+		'shift',
+		'i',
+		'j',
+		'k',
+		'l'
+	];
 	const SHELVES_PER_WALL = 5;
 	const VOLUMES_PER_SHELF = 32;
 	const PAGES_PER_VOLUME = 410;
@@ -170,13 +187,16 @@
 	let bookModalMain = $state<HTMLDivElement | null>(null);
 	let pageTextElement = $state<HTMLPreElement | null>(null);
 	let chatLogElement = $state<HTMLDivElement | null>(null);
+	let enterButton = $state<HTMLButtonElement | null>(null);
+	let lookButton = $state<HTMLButtonElement | null>(null);
+	let closeBookButton = $state<HTMLButtonElement | null>(null);
+	let jumpInput = $state<HTMLInputElement | null>(null);
 
 	let startOpen = $state(true);
 	let startQ = $state('0');
 	let startR = $state('0');
 	let playerName = $state('');
 	let currentRoom = $state<Room>({ q: 0n, r: 0n });
-	let roomHint = $state('Click a book or walk through one of the two passages.');
 	let jumpOpen = $state(false);
 	let jumpQ = $state('0');
 	let jumpR = $state('0');
@@ -206,7 +226,10 @@
 	let currentBookAddress = $derived(
 		currentBook ? compactBookAddressString(currentBook, currentBookPage) : ''
 	);
-	let roomKeyText = $derived(roomAddressDisplay(currentRoom));
+	let lookLocked = $state(false);
+	let lookHint = $state('');
+	let touchControls = $state(false);
+	let chatOpen = $state(false);
 	let canSearchLibrary = $derived(librarySearchQuery.trim().length > 0);
 	let canSendChat = $derived(wsStatus === 'online' && chatDraft.trim().length > 0);
 	let audioButtonLabel = $derived(
@@ -242,6 +265,7 @@
 	let wallGeometry!: THREE.BoxGeometry;
 	let trimGeometry!: THREE.BoxGeometry;
 	let portalGeometry!: THREE.PlaneGeometry;
+	let roomNavigator!: ReturnType<typeof createRoomNavigator>;
 	let raycaster!: THREE.Raycaster;
 	let pointerCenter!: THREE.Vector2;
 	let hexVertices!: THREE.Vector3[];
@@ -257,10 +281,11 @@
 	}[];
 
 	const books: THREE.Mesh[] = [];
-	const portals: THREE.Mesh[] = [];
 	const hoverables: Hoverable[] = [];
+	const selectionBlockers: THREE.Mesh[] = [];
 	const candleFlames: THREE.Mesh[] = [];
 	const keys = new SvelteSet<string>();
+	const touchKeys = new SvelteMap<number, string>();
 	const remoteUsersById = new SvelteMap<string, RemoteUser>();
 	const remoteAvatars = new SvelteMap<string, RemoteAvatar>();
 
@@ -268,6 +293,8 @@
 	let yaw = Math.PI;
 	let pitch = 0;
 	let frameId = 0;
+	let lastFrame: number | undefined;
+	let pointerGesture: { id: number; x: number; y: number; distance: number } | undefined;
 	let toastTimer = 0;
 	let pageLcgAInverse: bigint | null = null;
 	let websocket: WebSocket | null = null;
@@ -299,6 +326,15 @@
 		window.addEventListener('mousemove', handleMouseMove);
 		window.addEventListener('resize', handleResize);
 		renderer.domElement.addEventListener('click', handleSceneClick);
+		renderer.domElement.addEventListener('pointerdown', startLookDrag);
+		renderer.domElement.addEventListener('pointermove', dragLook);
+		renderer.domElement.addEventListener('pointerup', endLookDrag);
+		renderer.domElement.addEventListener('pointercancel', cancelLookDrag);
+		touchControls = window.matchMedia('(any-pointer: coarse)').matches;
+		window.addEventListener('blur', clearMovement);
+		document.addEventListener('pointerlockchange', handleLookLock);
+		document.addEventListener('pointerlockerror', lookCaptureFailed);
+		enterButton?.focus();
 	});
 
 	onDestroy(() => {
@@ -309,12 +345,19 @@
 		disconnectRealtime();
 		destroyRoomAudio();
 		releaseLookLock();
+		document.removeEventListener('pointerlockchange', handleLookLock);
+		document.removeEventListener('pointerlockerror', lookCaptureFailed);
+		window.removeEventListener('blur', clearMovement);
 
 		window.removeEventListener('keydown', handleKeydown);
 		window.removeEventListener('keyup', handleKeyup);
 		window.removeEventListener('mousemove', handleMouseMove);
 		window.removeEventListener('resize', handleResize);
 		renderer?.domElement.removeEventListener('click', handleSceneClick);
+		renderer?.domElement.removeEventListener('pointerdown', startLookDrag);
+		renderer?.domElement.removeEventListener('pointermove', dragLook);
+		renderer?.domElement.removeEventListener('pointerup', endLookDrag);
+		renderer?.domElement.removeEventListener('pointercancel', cancelLookDrag);
 
 		clearRemoteUsers();
 		clearRoom();
@@ -435,7 +478,7 @@
 		shelfGeometry = new THREE.BoxGeometry(1, 0.12, 0.55);
 		wallGeometry = new THREE.BoxGeometry(1, WALL_HEIGHT, 0.28);
 		trimGeometry = new THREE.BoxGeometry(1, 0.12, 0.18);
-		portalGeometry = new THREE.PlaneGeometry(DOOR_WIDTH * 0.82, 3.1);
+		portalGeometry = new THREE.PlaneGeometry(DOOR_WIDTH - 0.08, DOOR_HEIGHT - 0.08);
 
 		hexVertices = Array.from({ length: 6 }, (_, i) => {
 			const angle = Math.PI / 6 + i * (Math.PI / 3);
@@ -452,6 +495,20 @@
 			const angle = Math.atan2(dir.z, dir.x);
 			return { a, b, center, dir, normal, inward, len, angle };
 		});
+		roomNavigator = createRoomNavigator(
+			APOTHEM,
+			DOOR_WIDTH,
+			sides.map((side, index) => ({
+				...side,
+				passage: isPassageSide(index),
+				inset: isPassageSide(index) ? 0.14 : 0.91
+			})),
+			[
+				{ x: 0, z: 0, radius: 1.05 },
+				{ x: -1.9, z: 0, radius: 0.34 },
+				{ x: 1.9, z: 0, radius: 0.34 }
+			]
+		);
 		updateCameraRotation();
 	}
 
@@ -899,9 +956,7 @@
 		y: number,
 		inwardOffset = 0
 	) {
-		mesh.position
-			.copy(center)
-			.addScaledVector(center.clone().normalize().multiplyScalar(-1), inwardOffset);
+		mesh.position.copy(center).addScaledVector(new THREE.Vector3(-dir.z, 0, dir.x), inwardOffset);
 		mesh.position.y = y;
 		orientAlong(mesh, dir);
 	}
@@ -909,22 +964,15 @@
 	function makeRoom(q: bigint, r: bigint) {
 		currentRoom = { q, r };
 		clearRoom();
-		roomHint = 'Address is deterministic: each book regenerates the same pages.';
 		saveLastRoom(currentRoom);
 		if (audioStatus === 'on') transitionRoomAudio(currentRoom);
 
-		const floor = new THREE.Mesh(
-			new THREE.CylinderGeometry(HEX_R, HEX_R, 0.16, 6, 1, false, Math.PI / 6),
-			matFloor
-		);
+		const floor = new THREE.Mesh(new THREE.CylinderGeometry(HEX_R, HEX_R, 0.16, 6), matFloor);
 		floor.position.y = -0.08;
 		floor.receiveShadow = true;
 		roomGroup.add(floor);
 
-		const ceiling = new THREE.Mesh(
-			new THREE.CylinderGeometry(HEX_R, HEX_R, 0.12, 6, 1, false, Math.PI / 6),
-			matCeil
-		);
+		const ceiling = new THREE.Mesh(new THREE.CylinderGeometry(HEX_R, HEX_R, 0.12, 6), matCeil);
 		ceiling.position.y = WALL_HEIGHT + 0.06;
 		roomGroup.add(ceiling);
 
@@ -939,6 +987,7 @@
 		table.castShadow = true;
 		table.receiveShadow = true;
 		roomGroup.add(table);
+		selectionBlockers.push(table);
 
 		const tableLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.86, 16), matShelf);
 		tableLeg.position.y = 0.45;
@@ -950,6 +999,7 @@
 			seat.position.set(Math.cos(angle) * 1.9, 0.54, Math.sin(angle) * 1.9);
 			seat.castShadow = true;
 			roomGroup.add(seat);
+			selectionBlockers.push(seat);
 			const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.5, 12), matShelf);
 			leg.position.set(Math.cos(angle) * 1.9, 0.25, Math.sin(angle) * 1.9);
 			roomGroup.add(leg);
@@ -994,6 +1044,7 @@
 		roomGroup.add(chandelier);
 
 		for (let side = 0; side < 6; side++) buildWall(side, q, r);
+		roomGroup.updateMatrixWorld(true);
 	}
 
 	function buildWall(index: number, q: bigint, r: bigint) {
@@ -1021,22 +1072,41 @@
 			panel.castShadow = true;
 			panel.receiveShadow = true;
 			roomGroup.add(panel);
+			selectionBlockers.push(panel);
 		}
 
 		const lintel = new THREE.Mesh(wallGeometry, matWall);
-		lintel.scale.set(DOOR_WIDTH, 0.28, 1);
-		putBox(lintel, info.center.clone(), info.dir, WALL_HEIGHT - 0.85);
+		lintel.scale.set(DOOR_WIDTH, (WALL_HEIGHT - DOOR_HEIGHT) / WALL_HEIGHT, 1);
+		putBox(lintel, info.center, info.dir, (WALL_HEIGHT + DOOR_HEIGHT) / 2);
 		lintel.castShadow = true;
 		roomGroup.add(lintel);
+		selectionBlockers.push(lintel);
 
 		for (const side of [-1, 1]) {
 			const post = new THREE.Mesh(wallGeometry, matTrim);
-			post.scale.set(0.08, 0.9, 0.72);
-			const postCenter = info.center.clone().addScaledVector(info.dir, (side * DOOR_WIDTH) / 2);
-			putBox(post, postCenter, info.dir, WALL_HEIGHT / 2 - 0.18, 0.16);
+			post.scale.set(0.16, DOOR_HEIGHT / WALL_HEIGHT, 1.4);
+			const postCenter = info.center
+				.clone()
+				.addScaledVector(info.dir, side * (DOOR_WIDTH / 2 + 0.08));
+			putBox(post, postCenter, info.dir, DOOR_HEIGHT / 2);
 			post.castShadow = true;
 			roomGroup.add(post);
+			selectionBlockers.push(post);
 		}
+		const header = new THREE.Mesh(trimGeometry, matTrim);
+		header.scale.set(DOOR_WIDTH + 0.32, 1.2, 2.2);
+		putBox(header, info.center, info.dir, DOOR_HEIGHT + 0.072);
+		roomGroup.add(header);
+
+		const threshold = new THREE.Mesh(
+			new THREE.BoxGeometry(DOOR_WIDTH, 0.14, PASSAGE_EXIT_DEPTH + 0.12),
+			matFloor
+		);
+		threshold.position.copy(info.center).addScaledVector(info.normal, PASSAGE_EXIT_DEPTH / 2);
+		threshold.position.y = -0.071;
+		orientAlong(threshold, info.dir);
+		threshold.receiveShadow = true;
+		roomGroup.add(threshold);
 
 		const topTrim = new THREE.Mesh(trimGeometry, matTrim);
 		topTrim.scale.set(info.len, 1, 1);
@@ -1044,12 +1114,11 @@
 		roomGroup.add(topTrim);
 
 		const portal = new THREE.Mesh(portalGeometry, matPortal) as unknown as Hoverable;
-		portal.position.copy(info.center).addScaledVector(info.inward, 0.07);
-		portal.position.y = 1.72;
-		portal.rotation.y = -Math.atan2(info.normal.x, info.normal.z);
+		portal.position.copy(info.center).addScaledVector(info.normal, 0.04);
+		portal.position.y = DOOR_HEIGHT / 2;
+		orientAlong(portal, info.dir);
 		portal.userData = { type: 'portal', side: index, label: portalLabel(index) };
 		roomGroup.add(portal);
-		portals.push(portal);
 		hoverables.push(portal);
 
 		const label = createTextSprite(portalLabel(index), 0.62);
@@ -1099,6 +1168,7 @@
 		panel.castShadow = true;
 		panel.receiveShadow = true;
 		roomGroup.add(panel);
+		selectionBlockers.push(panel);
 
 		const topTrim = new THREE.Mesh(trimGeometry, matTrim);
 		topTrim.scale.set(info.len, 1, 1);
@@ -1121,6 +1191,7 @@
 			shelfMesh.castShadow = true;
 			shelfMesh.receiveShadow = true;
 			roomGroup.add(shelfMesh);
+			selectionBlockers.push(shelfMesh);
 
 			for (let volume = 1; volume <= VOLUMES_PER_SHELF; volume++) {
 				const u = THREE.MathUtils.lerp(
@@ -1250,8 +1321,8 @@
 		}
 
 		books.length = 0;
-		portals.length = 0;
 		hoverables.length = 0;
+		selectionBlockers.length = 0;
 		hovered = null;
 		hoverVisible = false;
 	}
@@ -1267,51 +1338,144 @@
 	}
 
 	function requestLookLock() {
-		if (
-			!sceneIsActive() ||
-			document.pointerLockElement === renderer.domElement ||
-			!renderer.domElement.requestPointerLock
-		)
+		if (!sceneIsActive() || lookLocked) return;
+		if (!renderer.domElement.requestPointerLock) {
+			lookCaptureFailed();
 			return;
-		const lock = renderer.domElement.requestPointerLock();
-		if (lock?.catch) lock.catch(() => undefined);
+		}
+		try {
+			void renderer.domElement.requestPointerLock()?.catch(lookCaptureFailed);
+		} catch {
+			lookCaptureFailed();
+		}
+	}
+
+	function lookCaptureFailed() {
+		if (sceneIsActive() && !lookLocked) lookHint = 'Drag the scene or use I J K L to look.';
+	}
+
+	function clearMovement() {
+		keys.clear();
+		touchKeys.clear();
+		pointerGesture = undefined;
+	}
+
+	function handleLookLock() {
+		lookLocked = document.pointerLockElement === renderer.domElement;
+		if (lookLocked) lookHint = '';
+		else clearMovement();
 	}
 
 	function releaseLookLock() {
+		clearMovement();
 		if (document.pointerLockElement === renderer?.domElement) document.exitPointerLock?.();
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {
-			closeModals();
+			if (bookOpen || jumpOpen) closeModals();
+			else releaseLookLock();
 			return;
 		}
-		if (!sceneIsActive() || isTypingTarget(event.target)) return;
+		if (!sceneIsActive() || event.metaKey || event.ctrlKey || event.altKey) return;
+		if (isTypingTarget(event.target)) {
+			keys.clear();
+			return;
+		}
 		const key = event.key.toLowerCase();
-		keys.add(key);
-		if (key.startsWith('arrow')) event.preventDefault();
+		if (key === 'e' && !event.repeat) interact();
+		if (PLAY_KEYS.includes(key)) {
+			keys.add(key);
+			event.preventDefault();
+		}
 	}
 
 	function handleKeyup(event: KeyboardEvent) {
 		keys.delete(event.key.toLowerCase());
 	}
 
-	function handleMouseMove(event: MouseEvent) {
-		if (!sceneIsActive()) return;
-		const locked = document.pointerLockElement === renderer.domElement;
-		if (!locked && event.target !== renderer.domElement) return;
-		const dx = event.movementX || 0;
-		const dy = event.movementY || 0;
-		if (Math.abs(dx) + Math.abs(dy) === 0) return;
-		yaw -= dx * 0.0028;
-		pitch -= dy * 0.0028;
+	function turn(dx: number, dy: number) {
+		yaw -= dx;
+		pitch -= dy;
 		updateCameraRotation();
 	}
 
-	function handleSceneClick() {
+	function handleMouseMove(event: MouseEvent) {
+		if (sceneIsActive() && lookLocked) turn(event.movementX * 0.0028, event.movementY * 0.0028);
+	}
+
+	let dragged = false;
+	function startLookDrag(event: PointerEvent) {
+		if (!sceneIsActive() || event.button !== 0 || pointerGesture) return;
+		dragged = false;
+		if (lookLocked) return;
+		pointerGesture = { id: event.pointerId, x: event.clientX, y: event.clientY, distance: 0 };
+		renderer.domElement.setPointerCapture(event.pointerId);
+	}
+
+	function dragLook(event: PointerEvent) {
+		if (pointerGesture?.id !== event.pointerId || !sceneIsActive() || lookLocked) return;
+		const dx = event.clientX - pointerGesture.x;
+		const dy = event.clientY - pointerGesture.y;
+		pointerGesture.x = event.clientX;
+		pointerGesture.y = event.clientY;
+		pointerGesture.distance += Math.hypot(dx, dy);
+		if (pointerGesture.distance > 5) {
+			dragged = true;
+			turn(dx * 0.0042, dy * 0.0042);
+		}
+	}
+
+	function endLookDrag(event: PointerEvent) {
+		if (pointerGesture?.id === event.pointerId) pointerGesture = undefined;
+	}
+
+	function cancelLookDrag(event: PointerEvent) {
+		endLookDrag(event);
+		dragged = true;
+	}
+
+	function handleSceneClick(event: MouseEvent) {
 		if (!sceneIsActive()) return;
-		interact();
-		requestLookLock();
+		if (dragged) {
+			dragged = false;
+			return;
+		}
+		if (lookLocked) {
+			interact();
+			return;
+		}
+		const rect = renderer.domElement.getBoundingClientRect();
+		interact(
+			new THREE.Vector2(
+				((event.clientX - rect.left) / rect.width) * 2 - 1,
+				1 - ((event.clientY - rect.top) / rect.height) * 2
+			)
+		);
+	}
+
+	function pressTouch(event: PointerEvent, key: string) {
+		if (!sceneIsActive() || event.button !== 0) return;
+		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+		touchKeys.set(event.pointerId, key);
+	}
+
+	function releaseTouch(event: PointerEvent) {
+		touchKeys.delete(event.pointerId);
+	}
+
+	function nudgeTouch(event: MouseEvent, key: string) {
+		if (event.detail !== 0 || !sceneIsActive()) return;
+		const held = keys.has(key);
+		keys.add(key);
+		movePlayer(0.05);
+		if (!held) keys.delete(key);
+	}
+
+	function pressed(key: string) {
+		if (keys.has(key)) return true;
+		for (const held of touchKeys.values()) if (held === key) return true;
+		return false;
 	}
 
 	function handleResize() {
@@ -1321,59 +1485,40 @@
 	}
 
 	function movePlayer(dt: number) {
-		const speed = (keys.has('shift') ? 7.5 : 4.0) * dt;
-		const forward = new THREE.Vector3();
-		camera.getWorldDirection(forward);
-		forward.y = 0;
-		forward.normalize();
-		const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-		const delta = new THREE.Vector3();
+		const turnX = Number(pressed('l')) - Number(pressed('j'));
+		const turnY = Number(pressed('k')) - Number(pressed('i'));
+		if (turnX || turnY) turn(turnX * dt * 1.7, turnY * dt * 1.45);
 
-		if (keys.has('w') || keys.has('arrowup')) delta.add(forward);
-		if (keys.has('s') || keys.has('arrowdown')) delta.sub(forward);
-		if (keys.has('d') || keys.has('arrowright')) delta.add(right);
-		if (keys.has('a') || keys.has('arrowleft')) delta.sub(right);
-
-		if (delta.lengthSq() > 0) {
-			delta.normalize().multiplyScalar(speed);
-			camera.position.add(delta);
-		}
-		camera.position.y = 1.65;
-		enforceHexBounds();
+		const forward =
+			Number(pressed('w') || pressed('arrowup')) - Number(pressed('s') || pressed('arrowdown'));
+		const sideways =
+			Number(pressed('d') || pressed('arrowright')) - Number(pressed('a') || pressed('arrowleft'));
+		if ((!forward && !sideways) || !dt) return;
+		const speed = ((keys.has('shift') ? 7.5 : 4.0) * dt) / Math.hypot(forward, sideways);
+		const sin = Math.sin(yaw),
+			cos = Math.cos(yaw);
+		const { position, crossing } = roomNavigator.move(camera.position, {
+			x: (-sin * forward + cos * sideways) * speed,
+			z: (-cos * forward - sin * sideways) * speed
+		});
+		camera.position.set(position.x, 1.65, position.z);
+		if (crossing) enterNeighbor(crossing.side, crossing.along);
 	}
 
-	function enforceHexBounds() {
-		const position2 = new THREE.Vector3(camera.position.x, 0, camera.position.z);
-		for (let side = 0; side < 6; side++) {
-			const info = sideInfo(side);
-			const dot = position2.dot(info.normal);
-			const along = position2.dot(info.dir);
-			const nearPassage = isPassageSide(side) && Math.abs(along) < DOOR_WIDTH * 0.62;
-
-			if (dot > APOTHEM + 0.18 && nearPassage) {
-				enterNeighbor(side);
-				return;
-			}
-
-			if (dot > APOTHEM - 0.32 && !nearPassage) {
-				const correction = dot - (APOTHEM - 0.32);
-				camera.position.addScaledVector(info.normal, -correction);
-			}
-		}
-	}
-
-	function enterNeighbor(side: number) {
-		if (!isPassageSide(side)) return;
+	function enterNeighbor(side: number, along: number | undefined = undefined) {
+		if (!isPassageSide(side) || !sceneIsActive()) return;
 		const direction = axialDirections[side];
 		const info = sideInfo(side);
 		const nextQ = currentRoom.q + direction.q;
 		const nextR = currentRoom.r + direction.r;
 		makeRoom(nextQ, nextR);
-		camera.position.copy(info.normal.clone().multiplyScalar(-(APOTHEM - 1.55)));
+		camera.position.copy(info.normal).multiplyScalar(-(APOTHEM - 1.3));
+		camera.position.addScaledVector(info.dir, along ?? 0);
 		camera.position.y = 1.65;
-		const look = info.normal.clone().normalize();
-		yaw = Math.atan2(-look.x, -look.z);
-		pitch = 0;
+		if (along === undefined) {
+			yaw = Math.atan2(-info.normal.x, -info.normal.z);
+			pitch = 0;
+		}
 		updateCameraRotation();
 		joinRealtimeRoom();
 		sendLocalState(true);
@@ -1391,12 +1536,9 @@
 		showToast(`Entered ${roomAddressDisplay({ q, r })}`);
 	}
 
-	function updateHover() {
-		raycaster.setFromCamera(pointerCenter, camera);
-		const hits = raycaster
-			.intersectObjects(hoverables, false)
-			.filter((hit) => !hit.object.userData.noRay);
-		const hit = (hits[0]?.object as Hoverable | undefined) ?? null;
+	function updateHover(pointer = pointerCenter) {
+		camera.updateMatrixWorld();
+		const hit = pickTarget(pointer);
 
 		if (hovered && hovered !== hit) {
 			if (hovered.userData.type === 'book' && hovered.userData.spineMat) {
@@ -1413,10 +1555,10 @@
 				hovered.userData.spineMat.emissive.setHex(0x6a410f);
 				hovered.userData.spineMat.emissiveIntensity = 0.85;
 				hovered.material = hovered.userData.baseMaterial ?? hovered.material;
-				hoverText = `“${hovered.userData.title}” — Wall ${hovered.userData.wall}, Shelf ${hovered.userData.shelf}, Volume ${hovered.userData.volume}`;
+				hoverText = `“${hovered.userData.title}” · ${touchControls ? 'Tap to open' : 'Press E to open'}`;
 			} else if (hovered.userData.type === 'portal') {
 				hovered.material = matPortalHover;
-				hoverText = `Passage: ${hovered.userData.label}`;
+				hoverText = `${hovered.userData.label} · ${touchControls ? 'Walk through or tap' : 'Walk through or press E'}`;
 			}
 			hoverVisible = true;
 		} else {
@@ -1424,13 +1566,22 @@
 		}
 	}
 
-	function interact() {
-		if (!hovered) return;
-		if (hovered.userData.type === 'book') {
-			openBook(hovered.userData);
-		} else if (hovered.userData.type === 'portal') {
-			enterNeighbor(hovered.userData.side);
-		}
+	function pickTarget(pointer: THREE.Vector2) {
+		raycaster.setFromCamera(pointer, camera);
+		const first = raycaster.intersectObjects(hoverables, false)[0];
+		if (!first) return null;
+		const target = first.object as Hoverable;
+		if (target.userData.type === 'portal' && first.distance > 3.2) return null;
+		const obstruction = raycaster.intersectObjects(selectionBlockers, false)[0];
+		return obstruction && obstruction.distance + 0.01 < first.distance ? null : target;
+	}
+
+	function interact(pointer = pointerCenter) {
+		if (!sceneIsActive()) return;
+		camera.updateMatrixWorld();
+		const target = pickTarget(pointer);
+		if (target?.userData.type === 'book') openBook(target.userData);
+		else if (target?.userData.type === 'portal') enterNeighbor(target.userData.side);
 	}
 
 	function openBook(data: BookData, page = 1, initialSearch = '') {
@@ -1442,6 +1593,7 @@
 		if (!initialSearch) resetSearch(true);
 		renderPage();
 		bookOpen = true;
+		void tick().then(() => closeBookButton?.focus());
 	}
 
 	function renderPage() {
@@ -1535,7 +1687,7 @@
 		bookOpen = false;
 		jumpOpen = false;
 		keys.clear();
-		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+		void tick().then(() => lookButton?.focus());
 	}
 
 	function enterLibrary() {
@@ -1543,7 +1695,10 @@
 		savePlayerName(playerName);
 		jumpToRoom(parseRoomCoordinate(startQ), parseRoomCoordinate(startR));
 		connectRealtime();
-		requestLookLock();
+		if (!touchControls) requestLookLock();
+		void tick().then(() => {
+			if (!lookLocked) lookButton?.focus();
+		});
 	}
 
 	function randomStartRoom() {
@@ -1557,6 +1712,7 @@
 		jumpQ = currentRoom.q.toString();
 		jumpR = currentRoom.r.toString();
 		jumpOpen = true;
+		void tick().then(() => jumpInput?.focus());
 	}
 
 	function goJump() {
@@ -2302,9 +2458,9 @@
 		return delta;
 	}
 
-	function animate() {
-		const dt = Math.min(0.05, 1 / 60);
-		const now = performance.now();
+	function animate(now: number) {
+		const dt = movementSeconds(lastFrame, now);
+		lastFrame = now;
 		flameLight.intensity = 4.1 + Math.sin(now * 0.004) * 0.22 + Math.sin(now * 0.011) * 0.08;
 		for (let i = 0; i < candleFlames.length; i++) {
 			const flame = candleFlames[i];
@@ -2464,41 +2620,39 @@
 		<div class="start" role="dialog" aria-modal="true" aria-labelledby="start-title">
 			<section class="start-card">
 				<h1 id="start-title">Library<br />of Babel</h1>
-				<p class="subtitle">
-					A deterministic hexagonal library with shared room presence. Pick an entry room, then
-					walk, read, and talk with anyone in the same room.
-				</p>
-				<div class="row start-controls" aria-label="starting room controls">
-					<span class="pill">Start hex room</span>
-					<label
-						>Q <input
-							class="coordinate-input"
-							type="text"
-							inputmode="numeric"
-							bind:value={startQ}
-						/></label
-					>
-					<label
-						>R <input
-							class="coordinate-input"
-							type="text"
-							inputmode="numeric"
-							bind:value={startR}
-						/></label
-					>
-					<label
-						>Name
-						<input
-							class="name-input"
-							type="text"
-							bind:value={playerName}
-							maxlength="32"
-							autocomplete="nickname"
-						/></label
-					>
-					<button type="button" onclick={enterLibrary}>Enter Library</button>
-					<button type="button" onclick={randomStartRoom}>Random Hex</button>
-				</div>
+				<p class="subtitle">Explore hexagonal rooms, open books, or look up a passage by text.</p>
+				<button class="primary-action" type="button" bind:this={enterButton} onclick={enterLibrary}
+					>Enter the library</button
+				>
+				<details class="start-options">
+					<summary>Choose a starting room or reader name</summary>
+					<div class="row start-controls">
+						<label
+							>Q coordinate <input
+								class="coordinate-input"
+								type="text"
+								bind:value={startQ}
+							/></label
+						>
+						<label
+							>R coordinate <input
+								class="coordinate-input"
+								type="text"
+								bind:value={startR}
+							/></label
+						>
+						<label
+							>Reader name <input
+								class="name-input"
+								type="text"
+								bind:value={playerName}
+								maxlength="32"
+								autocomplete="nickname"
+							/></label
+						>
+						<button type="button" onclick={randomStartRoom}>Random room</button>
+					</div>
+				</details>
 				<form class="library-search start-search" onsubmit={searchEntireLibrary}>
 					<label
 						>Find
@@ -2514,113 +2668,176 @@
 					<button type="submit" disabled={!canSearchLibrary}>Search all</button>
 					<div class="small search-result-status">{librarySearchStatus}</div>
 				</form>
-				<div class="start-grid">
-					<div class="info-box">
-						<strong>Explore</strong><br />
-						Move with W A S D or arrow keys. Step through either glowing passage.
-					</div>
-					<div class="info-box">
-						<strong>Read</strong><br />
-						Aim at a book and click. Every page is generated from its address.
-					</div>
-				</div>
 			</section>
 		</div>
 	{/if}
 
-	<div class="hud">
-		<div class="hud-card">
-			<div class="hud-title">Current Hex Room</div>
-			<div class="address">{roomAddressText}</div>
-			<div class="small">{roomHint}</div>
-			<div class="row hud-actions">
-				<button type="button" onclick={openJumpModal}>Enter another hex room</button>
-				<button type="button" onclick={() => jumpToRoom(0n, 0n)}>Return to 0,0</button>
-				<button
-					class="audio-button"
-					type="button"
-					aria-pressed={audioEnabled}
-					disabled={audioStatus === 'starting' || audioStatus === 'unavailable'}
-					onclick={toggleRoomAudio}>{audioButtonLabel}</button
-				>
-			</div>
-			<form class="library-search" onsubmit={searchEntireLibrary}>
-				<label
-					>Find
-					<input
-						class="library-search-input"
-						type="search"
-						bind:value={librarySearchQuery}
-						placeholder="Text in the library"
-						autocomplete="off"
-						maxlength={PAGE_SYMBOL_COUNT}
-					/></label
-				>
-				<button type="submit" disabled={!canSearchLibrary}>Search all</button>
-				<div class="small search-result-status">{librarySearchStatus}</div>
-			</form>
-		</div>
-	</div>
-
-	<details class="help hud-card">
-		<summary>Controls and rules</summary>
-		<p class="small">
-			Move mouse: look around. W/A/S/D or arrows: move. Shift: faster. Click a book: open volume.
-			Click a passage or walk through it: move to the adjacent hex room.
-		</p>
-	</details>
-
-	<aside class="room-panel hud-card" aria-label="room chat">
-		<div class="room-panel-head">
-			<div>
-				<div class="hud-title">Room {roomKeyText}</div>
-				<div class="small">
-					{connectionLabel} · {activeUsers.length + 1} reader{activeUsers.length === 0 ? '' : 's'}
+	{#if !startOpen}
+		<div inert={bookOpen || jumpOpen}>
+			<div class="hud">
+				<div class="hud-card">
+					<div class="hud-title">Current room</div>
+					<div class="address" aria-live="polite">{roomAddressText}</div>
+					<div class="row hud-actions">
+						<button
+							type="button"
+							aria-label={`Previous room · ${portalLabel(3)}`}
+							onclick={() => enterNeighbor(3)}>← Previous room</button
+						>
+						<button
+							type="button"
+							aria-label={`Next room · ${portalLabel(0)}`}
+							onclick={() => enterNeighbor(0)}>Next room →</button
+						>
+					</div>
+					<div class="row hud-actions">
+						<button
+							type="button"
+							bind:this={lookButton}
+							onclick={() => (lookLocked ? releaseLookLock() : requestLookLock())}
+							>{lookLocked ? 'Release mouse (Esc)' : 'Capture mouse'}</button
+						>
+						<button type="button" onclick={openJumpModal}>Jump to room</button>
+						<button
+							class="audio-button"
+							type="button"
+							aria-pressed={audioEnabled}
+							disabled={audioStatus === 'starting' || audioStatus === 'unavailable'}
+							onclick={toggleRoomAudio}>{audioButtonLabel}</button
+						>
+					</div>
+					{#if lookHint}<p class="small" role="status">{lookHint}</p>{/if}
+					<details class="room-search">
+						<summary>Search the library</summary>
+						<form class="library-search" onsubmit={searchEntireLibrary}>
+							<label
+								>Find
+								<input
+									class="library-search-input"
+									type="search"
+									bind:value={librarySearchQuery}
+									placeholder="Text in the library"
+									autocomplete="off"
+									maxlength={PAGE_SYMBOL_COUNT}
+								/></label
+							>
+							<button type="submit" disabled={!canSearchLibrary}>Search all</button>
+							<div class="small search-result-status">{librarySearchStatus}</div>
+						</form>
+					</details>
+					<details class="help">
+						<summary>Controls</summary>
+						<dl class="control-guide">
+							<div>
+								<dt>Move</dt>
+								<dd>WASD or arrows</dd>
+							</div>
+							<div>
+								<dt>Look</dt>
+								<dd>Drag the scene, capture the mouse, or use I J K L</dd>
+							</div>
+							<div>
+								<dt>Use</dt>
+								<dd>Press E, click, or tap a book or passage</dd>
+							</div>
+							<div>
+								<dt>Release mouse</dt>
+								<dd>Esc</dd>
+							</div>
+						</dl>
+						<div class="row">
+							<button type="button" onclick={() => jumpToRoom(0n, 0n)}>Return to origin</button>
+							<button
+								type="button"
+								aria-pressed={touchControls}
+								onclick={() => {
+									clearMovement();
+									touchControls = !touchControls;
+								}}>On-screen movement</button
+							>
+						</div>
+					</details>
 				</div>
 			</div>
-			<span class:online={wsStatus === 'online'} class="status-dot" aria-hidden="true"></span>
-		</div>
-		<div class="reader-list" aria-label="readers in this room">
-			<span class="reader-chip self">{displayPlayerName}</span>
-			{#each activeUsers as user (user.id)}
-				<span class="reader-chip">{user.name}</span>
-			{/each}
-		</div>
-		<div class="chat-log" bind:this={chatLogElement} aria-live="polite">
-			{#if chatMessages.length === 0}
-				<div class="empty-chat">No messages in this room.</div>
-			{:else}
-				{#each chatMessages as message (message.id)}
-					<div class:self-message={message.userId === clientId} class="chat-message">
-						<div class="chat-meta">
-							<span>{message.name}</span>
-							<time datetime={new Date(message.time).toISOString()}>
-								{new Date(message.time).toLocaleTimeString([], {
-									hour: '2-digit',
-									minute: '2-digit'
-								})}
-							</time>
-						</div>
-						<div>{message.text}</div>
-					</div>
-				{/each}
-			{/if}
-		</div>
-		<form class="chat-form" onsubmit={sendChat}>
-			<input
-				type="text"
-				bind:value={chatDraft}
-				placeholder="Message this room"
-				maxlength="500"
-				autocomplete="off"
-			/>
-			<button type="submit" disabled={!canSendChat}>Send</button>
-		</form>
-	</aside>
 
-	<div class="crosshair" aria-hidden="true"></div>
-	<div class:show={hoverVisible} class="hover-label">{hoverText}</div>
-	<div class:show={toastVisible} class="toast">{toastMessage}</div>
+			<details class="room-panel hud-card" bind:open={chatOpen}>
+				<summary class="room-panel-head">
+					<div>
+						<span class="hud-title">Room chat</span>
+						<div class="small">
+							{connectionLabel} · {activeUsers.length + 1} reader{activeUsers.length === 0
+								? ''
+								: 's'}
+						</div>
+					</div>
+					<span class:online={wsStatus === 'online'} class="status-dot" aria-hidden="true"></span>
+					<span aria-hidden="true">{chatOpen ? '−' : '+'}</span>
+				</summary>
+				{#if chatOpen}
+					<div class="reader-list" aria-label="readers in this room">
+						<span class="reader-chip self">{displayPlayerName}</span>
+						{#each activeUsers as user (user.id)}
+							<span class="reader-chip">{user.name}</span>
+						{/each}
+					</div>
+					<div class="chat-log" bind:this={chatLogElement} aria-live="polite">
+						{#if chatMessages.length === 0}
+							<div class="empty-chat">No messages in this room.</div>
+						{:else}
+							{#each chatMessages as message (message.id)}
+								<div class:self-message={message.userId === clientId} class="chat-message">
+									<div class="chat-meta">
+										<span>{message.name}</span>
+										<time datetime={new Date(message.time).toISOString()}>
+											{new Date(message.time).toLocaleTimeString([], {
+												hour: '2-digit',
+												minute: '2-digit'
+											})}
+										</time>
+									</div>
+									<div>{message.text}</div>
+								</div>
+							{/each}
+						{/if}
+					</div>
+					<form class="chat-form" onsubmit={sendChat}>
+						<input
+							type="text"
+							bind:value={chatDraft}
+							placeholder="Message this room"
+							maxlength="500"
+							autocomplete="off"
+						/>
+						<button type="submit" disabled={!canSendChat}>Send</button>
+					</form>
+				{/if}
+			</details>
+
+			{#if touchControls && !chatOpen}
+				<div class="touch-controls" role="group" aria-label="On-screen movement and interaction">
+					<div class="dpad">
+						{#each [{ key: 'w', name: 'Forward', arrow: '↑' }, { key: 'a', name: 'Left', arrow: '←' }, { key: 's', name: 'Backward', arrow: '↓' }, { key: 'd', name: 'Right', arrow: '→' }] as control (control.key)}
+							<button
+								class={control.key}
+								type="button"
+								aria-label={control.name}
+								onpointerdown={(event) => pressTouch(event, control.key)}
+								onpointerup={releaseTouch}
+								onpointercancel={releaseTouch}
+								onclick={(event) => nudgeTouch(event, control.key)}
+								onlostpointercapture={releaseTouch}>{control.arrow}</button
+							>
+						{/each}
+					</div>
+					<button type="button" onclick={() => interact()}>Use</button>
+				</div>
+			{/if}
+
+			<div class="crosshair" aria-hidden="true"></div>
+			<div class:show={hoverVisible} class="hover-label">{hoverText}</div>
+			<div class:show={toastVisible} class="toast">{toastMessage}</div>
+		</div>
+	{/if}
 
 	{#if bookOpen && currentBook}
 		<div class="modal open" role="dialog" aria-modal="true" aria-labelledby="book-title">
@@ -2630,7 +2847,7 @@
 						<div class="hud-title" id="book-title">“{currentBook.title}”</div>
 						<div class="small address">{currentBookAddress}</div>
 					</div>
-					<button type="button" onclick={closeModals}>Close</button>
+					<button type="button" bind:this={closeBookButton} onclick={closeModals}>Close</button>
 				</div>
 				<div class="modal-main" bind:this={bookModalMain}>
 					<div class="row modal-tools">
@@ -2737,18 +2954,11 @@
 							>Q <input
 								class="coordinate-input"
 								type="text"
-								inputmode="numeric"
 								bind:value={jumpQ}
+								bind:this={jumpInput}
 							/></label
 						>
-						<label
-							>R <input
-								class="coordinate-input"
-								type="text"
-								inputmode="numeric"
-								bind:value={jumpR}
-							/></label
-						>
+						<label>R <input class="coordinate-input" type="text" bind:value={jumpR} /></label>
 						<button type="button" onclick={goJump}>Enter</button>
 					</div>
 				</div>
@@ -2818,6 +3028,13 @@
 		color: var(--muted);
 	}
 
+	:global(button:focus-visible),
+	:global(input:focus-visible),
+	summary:focus-visible {
+		outline: 2px solid var(--gold-2);
+		outline-offset: 3px;
+	}
+
 	.library-shell {
 		position: fixed;
 		inset: 0;
@@ -2832,6 +3049,7 @@
 
 	.scene-host :global(canvas) {
 		display: block;
+		touch-action: none;
 	}
 
 	.start {
@@ -2845,10 +3063,12 @@
 			linear-gradient(180deg, rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.92));
 		backdrop-filter: blur(5px);
 		padding: 16px;
+		overflow: auto;
 	}
 
 	.start-card {
 		width: min(760px, calc(100vw - 32px));
+		box-sizing: border-box;
 		border: 1px solid var(--line);
 		border-radius: 8px;
 		background: linear-gradient(180deg, rgba(33, 25, 16, 0.94), rgba(12, 10, 8, 0.94));
@@ -2856,6 +3076,17 @@
 			0 30px 120px rgba(0, 0, 0, 0.55),
 			0 0 80px rgba(215, 180, 106, 0.08) inset;
 		padding: 28px;
+	}
+
+	.primary-action {
+		background: var(--gold-2);
+		color: #24170c;
+		font-weight: 700;
+	}
+
+	.primary-action:hover:not(:disabled) {
+		color: #24170c;
+		background: #ffe9b3;
 	}
 
 	h1 {
@@ -2899,13 +3130,6 @@
 		width: 150px;
 	}
 
-	.start-grid {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 14px;
-		margin-top: 20px;
-	}
-
 	.library-search {
 		display: flex;
 		flex-wrap: wrap;
@@ -2933,15 +3157,6 @@
 	.search-result-status {
 		flex-basis: 100%;
 		overflow-wrap: anywhere;
-	}
-
-	.info-box {
-		border: 1px solid var(--line);
-		border-radius: 8px;
-		background: rgba(0, 0, 0, 0.18);
-		padding: 14px;
-		color: var(--muted);
-		line-height: 1.45;
 	}
 
 	.hud {
@@ -2994,18 +3209,78 @@
 		background: linear-gradient(180deg, rgba(98, 198, 189, 0.2), rgba(20, 80, 74, 0.26));
 	}
 
-	.help {
-		position: fixed;
-		right: 14px;
-		top: 14px;
-		width: min(360px, calc(100vw - 28px));
-		z-index: 5;
+	.help,
+	.room-search,
+	.start-options {
+		margin-top: 12px;
+		padding-top: 10px;
+		border-top: 1px solid var(--line);
 	}
 
-	.help summary {
+	summary {
 		cursor: pointer;
 		color: var(--gold-2);
+	}
+
+	.start-options .row {
+		margin-top: 10px;
+	}
+
+	.control-guide {
+		display: grid;
+		gap: 5px;
+		margin: 10px 0;
+		font-size: 0.85rem;
+	}
+
+	.control-guide div {
+		display: grid;
+		grid-template-columns: 6rem 1fr;
+		gap: 0.5rem;
+	}
+
+	.control-guide dd {
+		margin: 0;
+		color: var(--muted);
+	}
+
+	.touch-controls {
+		position: fixed;
+		inset: auto 14px 76px;
+		display: flex;
+		align-items: end;
+		justify-content: space-between;
+		z-index: 7;
+		pointer-events: none;
+	}
+
+	.touch-controls button {
+		pointer-events: auto;
+		touch-action: none;
 		user-select: none;
+		min-width: 46px;
+		min-height: 46px;
+		background: var(--panel-strong);
+	}
+
+	.dpad {
+		display: grid;
+		grid-template-columns: repeat(3, 46px);
+		grid-template-areas: '. forward .' 'left back right';
+		gap: 4px;
+	}
+
+	.dpad .w {
+		grid-area: forward;
+	}
+	.dpad .a {
+		grid-area: left;
+	}
+	.dpad .s {
+		grid-area: back;
+	}
+	.dpad .d {
+		grid-area: right;
 	}
 
 	.room-panel {
@@ -3014,7 +3289,11 @@
 		bottom: 14px;
 		z-index: 6;
 		width: min(380px, calc(100vw - 28px));
+		box-sizing: border-box;
 		max-height: min(510px, calc(100vh - 132px));
+	}
+
+	.room-panel[open] {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
@@ -3314,12 +3593,13 @@
 			font-size: 2.75rem;
 		}
 
-		.start-grid {
-			grid-template-columns: 1fr;
+		.hud-card {
+			box-sizing: border-box;
 		}
 
-		.help {
-			display: none;
+		.hud .hud-card {
+			max-height: calc(45dvh - 14px);
+			overflow: auto;
 		}
 
 		.room-panel {
