@@ -21,6 +21,8 @@ BABEL_WEBSOCKET=1 bun run dev
 
 The same flag works with `bun run preview`.
 
+On Vercel, set `BABEL_WEBSOCKET=1` for the deployment and enable [Fluid compute](https://vercel.com/docs/functions/websockets). Room presence, chat, and guestbook entries are shared by readers connected to the same Function instance. Vercel can put readers on different instances, and each instance's memory is cleared when it stops.
+
 ## Scripts
 
 ```sh
@@ -33,4 +35,4 @@ bun run preview
 
 - Rooms use axial hex coordinates: `q`, `r`, and calculated `s`.
 - Book text is generated from room, wall, shelf, volume, and page address.
-- When enabled, room presence and chat use the Vite server's `/babel-ws` endpoint.
+- When enabled, room presence and chat use `/babel-ws` in Vite dev and preview or on Vercel.
