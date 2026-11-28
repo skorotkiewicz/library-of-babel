@@ -1487,7 +1487,7 @@
 		page = 1,
 		search = '',
 		searchOffset: number | undefined = undefined,
-		shareRecipe?: BookSearchRecipe
+		shareRecipe: BookSearchRecipe | undefined = undefined
 	) {
 		releaseLookLock();
 		keys.clear();
