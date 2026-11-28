@@ -1952,7 +1952,6 @@
 				initialPage={bookSession.page}
 				initialSearch={bookSession.search}
 				onClose={closeModals}
-				{showToast}
 			/>
 		{/key}
 	{/if}

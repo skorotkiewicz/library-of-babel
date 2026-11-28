@@ -13,14 +13,12 @@
 		book: currentBook,
 		initialPage,
 		initialSearch,
-		onClose,
-		showToast
+		onClose
 	}: {
 		book: Book;
 		initialPage: number;
 		initialSearch: string;
 		onClose: () => void;
-		showToast: (message: string) => void;
 	} = $props();
 
 	type TextMatch = {
@@ -37,10 +35,14 @@
 	let bookModalMain = $state<HTMLDivElement | null>(null);
 	let pageTextElement = $state<HTMLPreElement | null>(null);
 	let closeBookButton = $state<HTMLButtonElement | null>(null);
+	let findInput = $state<HTMLInputElement | null>(null);
+	let openPanel = $state<'find' | 'details' | null>(null);
+	let copyStatus = $state('');
+	let manualAddress = $state('');
 	let currentBookPage = $state(1);
 	let currentPageText = $state('');
 	let searchQuery = $state('');
-	let searchStatus = $state('No search');
+	let searchStatus = $state('');
 	let searchMatches = $state<TextMatch[]>([]);
 	let activeSearchMatch = $state(-1);
 	let pageSegments = $state<TextSegment[]>([]);
@@ -54,6 +56,8 @@
 	});
 
 	function renderPage() {
+		copyStatus = '';
+		manualAddress = '';
 		currentBookPage = clamp(parseIntSafe(currentBookPage, 1), 1, PAGES_PER_VOLUME);
 		currentPageText = generatePageText(currentBook, currentBookPage);
 		activeSearchMatch = -1;
@@ -112,7 +116,7 @@
 
 	function updateSearchStatus() {
 		if (!searchQuery) {
-			searchStatus = 'No search';
+			searchStatus = '';
 		} else if (searchMatches.length === 0) {
 			searchStatus = '0 matches';
 		} else {
@@ -141,80 +145,81 @@
 		renderPage();
 	}
 
+	function togglePanel(panel: 'find' | 'details') {
+		openPanel = openPanel === panel ? null : panel;
+		if (openPanel === 'find') void tick().then(() => findInput?.focus());
+	}
+
+	function setPageFromInput(input: HTMLInputElement) {
+		currentBookPage = parseIntSafe(input.value, currentBookPage);
+		renderPage();
+		input.value = String(currentBookPage);
+	}
+
 	async function copyCurrentAddress() {
 		const text = `${bookAddressString(currentBook, currentBookPage)}\n${currentBook.title}`;
 		try {
 			await navigator.clipboard.writeText(text);
-			showToast('Book address copied.');
+			manualAddress = '';
+			copyStatus = 'Address copied.';
 		} catch {
-			showToast(text);
+			manualAddress = text;
+			copyStatus = 'Select the address to copy it.';
 		}
 	}
 </script>
 
-<div class="modal open" role="dialog" aria-modal="true" aria-labelledby="book-title">
-	<div class="modal-card">
-		<div class="modal-head">
-			<div>
-				<div class="hud-title" id="book-title">“{currentBook.title}”</div>
-				<div class="small address">{currentBookAddress}</div>
-			</div>
-			<button type="button" bind:this={closeBookButton} onclick={onClose}>Close</button>
+<div class="reader" role="dialog" aria-modal="true" aria-labelledby="book-title">
+	<header class="reader-header">
+		<h2 id="book-title">“{currentBook.title}”</h2>
+		<div class="reader-actions">
+			<button type="button" aria-expanded={openPanel === 'find'} onclick={() => togglePanel('find')}
+				>Find</button
+			>
+			<button
+				type="button"
+				aria-expanded={openPanel === 'details'}
+				onclick={() => togglePanel('details')}>Details</button
+			>
+			<button type="button" bind:this={closeBookButton} onclick={onClose}>Back to library</button>
 		</div>
-		<div class="modal-main" bind:this={bookModalMain}>
-			<div class="row modal-tools">
-				<span class="pill">Wall {currentBook.wall}</span>
-				<span class="pill">Shelf {currentBook.shelf}</span>
-				<span class="pill">Volume {currentBook.volume}</span>
-				<label class="pill"
-					>Page
-					<input
-						class="page-input"
-						type="number"
-						min="1"
-						max={PAGES_PER_VOLUME}
-						value={currentBookPage}
-						oninput={(event) => {
-							currentBookPage = parseIntSafe((event.currentTarget as HTMLInputElement).value, 1);
-							renderPage();
-						}}
-					/></label
-				>
-			</div>
-			<div class="row modal-tools" aria-label="page text search">
-				<label class="pill"
-					>Find
-					<input
-						class="search-input"
-						type="search"
-						placeholder="Text"
-						autocomplete="off"
-						bind:value={searchQuery}
-						oninput={() => {
-							activeSearchMatch = -1;
-							renderSearchHighlights(true);
-						}}
-						onkeydown={(event) => {
-							if (event.key !== 'Enter') return;
-							event.preventDefault();
-							moveSearchMatch(event.shiftKey ? -1 : 1);
-						}}
-					/></label
+	</header>
+
+	{#if openPanel === 'find'}
+		<div class="reader-panel reader-find" role="search" aria-label="Find on this page">
+			<input
+				type="search"
+				aria-label="Find on this page"
+				placeholder="Find on this page"
+				autocomplete="off"
+				bind:this={findInput}
+				bind:value={searchQuery}
+				oninput={() => {
+					activeSearchMatch = -1;
+					renderSearchHighlights(true);
+				}}
+				onkeydown={(event) => {
+					if (event.key !== 'Enter') return;
+					event.preventDefault();
+					moveSearchMatch(event.shiftKey ? -1 : 1);
+				}}
+			/>
+			<div class="reader-actions">
+				<span class="small search-status" role="status">{searchStatus}</span>
+				<button
+					type="button"
+					aria-label="Previous match"
+					title="Previous match"
+					disabled={searchMatches.length === 0}
+					onclick={() => moveSearchMatch(-1)}>‹</button
 				>
 				<button
 					type="button"
+					aria-label="Next match"
+					title="Next match"
 					disabled={searchMatches.length === 0}
-					onclick={() => moveSearchMatch(-1)}
+					onclick={() => moveSearchMatch(1)}>›</button
 				>
-					Previous match
-				</button>
-				<button
-					type="button"
-					disabled={searchMatches.length === 0}
-					onclick={() => moveSearchMatch(1)}
-				>
-					Next match
-				</button>
 				<button
 					type="button"
 					disabled={searchQuery.length === 0}
@@ -224,50 +229,198 @@
 						renderSearchHighlights();
 					}}>Clear</button
 				>
-				<span class="small search-status">{searchStatus}</span>
 			</div>
-			<article class="book-page" aria-label={`Page ${currentBookPage}`}>
-				<pre
-					class="page-text"
-					bind:this={
-						pageTextElement
-					}>{#each pageSegments as segment, index (index)}{#if segment.hit}<mark
-								class:active={segment.active}
-								class="search-hit">{segment.text}</mark
-							>{:else}{segment.text}{/if}{/each}</pre>
-				<footer class="page-number" aria-hidden="true">{currentBookPage}</footer>
-			</article>
 		</div>
-		<div class="modal-foot">
-			<div class="row">
-				<button type="button" onclick={previousPage}>Previous page</button>
-				<button type="button" onclick={nextPage}>Next page</button>
+	{:else if openPanel === 'details'}
+		<div class="reader-panel reader-details">
+			<div class="address small">{currentBookAddress}</div>
+			<div class="reader-actions">
 				<button type="button" onclick={copyCurrentAddress}>Copy address</button>
+				<span class="small" role="status">{copyStatus}</span>
 			</div>
+			{#if manualAddress}
+				<textarea readonly rows="2" aria-label="Full book address" value={manualAddress}></textarea>
+			{/if}
 			<span class="small">Alphabet: 26 letters, comma, period, and space.</span>
 		</div>
+	{/if}
+
+	<div class="reader-main" bind:this={bookModalMain}>
+		<article class="book-page" aria-label={`Page ${currentBookPage}`}>
+			<pre
+				class="page-text"
+				bind:this={
+					pageTextElement
+				}>{#each pageSegments as segment, index (index)}{#if segment.hit}<mark
+							class:active={segment.active}
+							class="search-hit">{segment.text}</mark
+						>{:else}{segment.text}{/if}{/each}</pre>
+			<footer class="page-number" aria-hidden="true">{currentBookPage}</footer>
+		</article>
 	</div>
+
+	<nav class="reader-pagination" aria-label="Book pages">
+		<button
+			type="button"
+			aria-label="Previous page"
+			disabled={currentBookPage === 1}
+			onclick={previousPage}>‹ Previous</button
+		>
+		<label class="page-picker">
+			Page
+			<input
+				type="text"
+				inputmode="numeric"
+				value={currentBookPage}
+				onchange={(event) => setPageFromInput(event.currentTarget)}
+				onkeydown={(event) => {
+					if (event.key !== 'Enter') return;
+					event.preventDefault();
+					setPageFromInput(event.currentTarget);
+				}}
+			/>
+			<span>/ {PAGES_PER_VOLUME}</span>
+		</label>
+		<button
+			type="button"
+			aria-label="Next page"
+			disabled={currentBookPage === PAGES_PER_VOLUME}
+			onclick={nextPage}>Next ›</button
+		>
+	</nav>
 </div>
 
 <style>
-	.modal-tools {
-		margin-bottom: 12px;
+	.reader {
+		position: fixed;
+		inset: 0;
+		z-index: 40;
+		display: flex;
+		flex-direction: column;
+		background: radial-gradient(ellipse at top, #251b12, #100c08 75%);
 	}
 
-	.page-input {
-		width: 72px;
-		padding: 6px 8px;
-		text-align: center;
+	.reader-header,
+	.reader-panel,
+	.reader-pagination {
+		box-sizing: border-box;
+		width: min(100%, 58rem);
+		margin-inline: auto;
+		padding: 8px clamp(12px, 3vw, 20px);
 	}
 
-	.search-input {
-		width: min(280px, 42vw);
-		padding: 6px 8px;
-		text-align: left;
+	.reader-header,
+	.reader-actions,
+	.reader-find,
+	.reader-pagination,
+	.page-picker {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.reader-header,
+	.reader-actions,
+	.reader-find {
+		flex-wrap: wrap;
+	}
+
+	.reader-header {
+		justify-content: space-between;
+		border-bottom: 1px solid var(--line);
+	}
+
+	.reader-header h2 {
+		margin: 0;
+		font:
+			1.25rem Georgia,
+			'Times New Roman',
+			serif;
+		color: var(--gold-2);
+		overflow-wrap: anywhere;
+	}
+
+	.reader button {
+		min-height: 40px;
+		padding: 6px 10px;
+		background: transparent;
+		box-shadow: none;
+		font-size: 0.875rem;
+	}
+
+	.reader button:hover:not(:disabled),
+	.reader button[aria-expanded='true'] {
+		background: rgba(255, 223, 140, 0.12);
+	}
+
+	.reader-panel {
+		border-bottom: 1px solid var(--line);
+		max-height: 34dvh;
+		overflow: auto;
+	}
+
+	.reader-find input {
+		flex: 1 1 12rem;
+		min-width: 0;
+	}
+
+	.reader-find button[title] {
+		min-width: 40px;
+		font-size: 1.25rem;
 	}
 
 	.search-status {
-		min-width: 72px;
+		white-space: nowrap;
+	}
+
+	.reader-details {
+		display: grid;
+		gap: 8px;
+	}
+
+	.reader-details textarea {
+		box-sizing: border-box;
+		width: 100%;
+		background: var(--bg);
+		color: var(--ink);
+		border: 1px solid var(--line);
+		padding: 8px;
+	}
+
+	.reader-main {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+		padding: clamp(12px, 3vw, 24px);
+	}
+
+	.reader-pagination {
+		justify-content: space-between;
+		border-top: 1px solid var(--line);
+	}
+
+	.page-picker {
+		gap: 5px;
+		font-size: 0.875rem;
+		color: var(--muted);
+		white-space: nowrap;
+	}
+
+	.page-picker input {
+		width: 3.25rem;
+		padding: 7px 4px;
+		text-align: center;
+	}
+
+	@media (max-width: 380px) {
+		.reader-header {
+			align-items: flex-start;
+			flex-direction: column;
+		}
+
+		.reader-pagination {
+			flex-wrap: wrap;
+		}
 	}
 
 	.book-page {
@@ -278,13 +431,7 @@
 		border: 1px solid #baa47e;
 		color: #30241b;
 		background:
-			linear-gradient(
-				90deg,
-				#64422526,
-				transparent 3%,
-				transparent 97%,
-				#77512a17
-			),
+			linear-gradient(90deg, #64422526, transparent 3%, transparent 97%, #77512a17),
 			radial-gradient(ellipse at 46% 32%, #f8efd9, #ede0c3 72%, #e1cda7);
 		box-shadow:
 			2px 2px 0 #bbab8c,
@@ -305,7 +452,10 @@
 	.page-number {
 		margin: 1.8rem auto 0;
 		color: #654b37;
-		font: 1rem Georgia, 'Times New Roman', serif;
+		font:
+			1rem Georgia,
+			'Times New Roman',
+			serif;
 		text-align: center;
 	}
 
