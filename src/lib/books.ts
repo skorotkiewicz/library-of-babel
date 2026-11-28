@@ -91,9 +91,13 @@ function pageAddressIndex(book: Book, page: number) {
 	return (roomIndex * PAGES_PER_ROOM + bookPageIndex) % PAGE_SPACE;
 }
 
-export function findTextInLibrary(text: string, mode: LibrarySearchMode = 'characters') {
+export function findTextInLibrary(
+	text: string,
+	mode: LibrarySearchMode = 'characters',
+	startOnFirstLine = false
+) {
 	const spare = PAGE_SYMBOL_COUNT - text.length;
-	const offset = mode === 'exact' ? 0 : searchOffset(text, spare);
+	const offset = mode === 'exact' || startOnFirstLine ? 0 : searchOffset(text, spare);
 	const pageText = buildSearchPage(text, mode, offset, spare);
 	const pageState = encodeSearchPageState(pageText);
 	return { ...decodePageAddress(invertPageState(pageState)), offset };

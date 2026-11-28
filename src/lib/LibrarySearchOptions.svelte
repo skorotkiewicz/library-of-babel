@@ -1,7 +1,10 @@
 <script lang="ts">
 	import type { LibrarySearchMode } from './books';
 
-	let { mode = $bindable() }: { mode: LibrarySearchMode } = $props();
+	let {
+		mode = $bindable(),
+		startOnFirstLine = $bindable()
+	}: { mode: LibrarySearchMode; startOnFirstLine: boolean } = $props();
 	const options = [
 		{ value: 'exact', label: 'Exact match' },
 		{ value: 'words', label: 'Random words' }
@@ -19,6 +22,15 @@
 			{option.label}
 		</label>
 	{/each}
+	<label title={mode === 'exact' ? 'Exact match always starts on the first line' : undefined}>
+		<input
+			type="checkbox"
+			checked={mode === 'exact' || startOnFirstLine}
+			disabled={mode === 'exact'}
+			onchange={(event) => (startOnFirstLine = event.currentTarget.checked)}
+		/>
+		Start on first line
+	</label>
 </div>
 
 <style>

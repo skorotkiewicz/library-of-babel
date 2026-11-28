@@ -9,6 +9,7 @@
 		playerName = $bindable(),
 		query = $bindable(),
 		searchMode = $bindable(),
+		startOnFirstLine = $bindable(),
 		searchStatus,
 		realtimeEnabled,
 		onEnter,
@@ -19,6 +20,7 @@
 		playerName: string;
 		query: string;
 		searchMode: LibrarySearchMode;
+		startOnFirstLine: boolean;
 		searchStatus: string;
 		realtimeEnabled: boolean;
 		onEnter: () => void;
@@ -73,7 +75,7 @@
 						Passage text
 						<input type="search" bind:value={query} autocomplete="off" />
 					</label>
-					<LibrarySearchOptions bind:mode={searchMode} />
+					<LibrarySearchOptions bind:mode={searchMode} bind:startOnFirstLine />
 					<button class="primary-action" type="submit" disabled={!canSearchLibrary}
 						>Find and open book</button
 					>

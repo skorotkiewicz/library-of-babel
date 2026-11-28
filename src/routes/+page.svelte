@@ -149,6 +149,7 @@
 	let jumpR = $state('0');
 	let librarySearchQuery = $state('');
 	let librarySearchMode = $state<LibrarySearchMode>('characters');
+	let startOnFirstLine = $state(false);
 	let librarySearchStatus = $state('');
 	let hoverText = $state('');
 	let hoverVisible = $state(false);
@@ -1392,7 +1393,7 @@
 		}
 
 		try {
-			const result = findTextInLibrary(normalized.text, librarySearchMode);
+			const result = findTextInLibrary(normalized.text, librarySearchMode, startOnFirstLine);
 			librarySearchQuery = normalized.text;
 			librarySearchStatus = '';
 			if (startOpen) {
@@ -1812,6 +1813,7 @@
 			bind:playerName
 			bind:query={librarySearchQuery}
 			bind:searchMode={librarySearchMode}
+			bind:startOnFirstLine
 			searchStatus={librarySearchStatus}
 			{realtimeEnabled}
 			onEnter={enterLibrary}
@@ -1873,7 +1875,7 @@
 								bind:value={librarySearchQuery}
 								autocomplete="off"
 							/>
-							<LibrarySearchOptions bind:mode={librarySearchMode} />
+							<LibrarySearchOptions bind:mode={librarySearchMode} bind:startOnFirstLine />
 							<button type="submit" disabled={!canSearchLibrary}>Search all</button>
 							{#if librarySearchStatus}
 								<div class="small search-result-status" role="status">{librarySearchStatus}</div>
