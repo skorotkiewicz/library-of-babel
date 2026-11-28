@@ -1880,7 +1880,6 @@
 									>{lookLocked ? 'Release mouse (Esc)' : 'Enable mouse look'}</button
 								>
 								<button
-									class="audio-button"
 									type="button"
 									aria-pressed={audio.enabled}
 									disabled={audio.status === 'starting' || audio.status === 'unavailable'}
@@ -2203,32 +2202,33 @@
 	.hud-actions {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 6px;
+		gap: 8px;
 		margin-top: 8px;
 	}
 
-	.hud .hud-card button {
+	.hud button {
 		padding: 6px 10px;
 		min-height: 36px;
+		border: 0;
+		border-radius: 5px;
+		background: rgba(255, 245, 225, 0.055);
+		box-shadow: none;
 		font-size: 0.875rem;
 	}
 
-	.hud-actions button[aria-expanded='true'] {
-		background: rgba(255, 223, 140, 0.16);
+	.hud button:hover:not(:disabled),
+	.hud button:focus-visible {
+		background: rgba(255, 245, 225, 0.1);
+	}
+
+	.hud button[aria-expanded='true'],
+	.hud button[aria-pressed='true'] {
+		background: rgba(255, 223, 140, 0.14);
+		color: var(--gold-2);
 	}
 
 	.hud-hint {
 		margin: 8px 0 0;
-	}
-
-	.audio-button {
-		min-width: 120px;
-	}
-
-	.audio-button[aria-pressed='true'] {
-		border-color: rgba(98, 198, 189, 0.66);
-		color: #d8fff9;
-		background: linear-gradient(180deg, rgba(98, 198, 189, 0.2), rgba(20, 80, 74, 0.26));
 	}
 
 	.help,
@@ -2236,6 +2236,11 @@
 		margin-top: 8px;
 		padding-top: 8px;
 		border-top: 1px solid var(--line);
+	}
+
+	.hud-panel {
+		margin-top: 12px;
+		padding-top: 12px;
 	}
 
 	:global(.library-shell summary) {
