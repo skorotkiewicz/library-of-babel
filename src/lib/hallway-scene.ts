@@ -251,27 +251,21 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 				true
 			);
 			if (end !== entryEnd) addLandingHall(side, end, y);
-			const floorNumber = end === entryEnd ? address.r : address.r + BigInt(direction);
-			const otherFloor = end === entryEnd ? address.r + BigInt(direction) : address.r;
+		}
+
+		const signY = centerHeight + HALL_HEIGHT - 0.46;
+		const signTop = signY + 0.225;
+		const ceilingY = centerHeight + HALL_HEIGHT - 0.08;
+		box(wood, [1.68, 0.45, 0.08], [x, signY, 0], true);
+		for (const end of SIDES) {
+			box(trim, [0.035, ceilingY - signTop, 0.035], [x + end * 0.58, (signTop + ceilingY) / 2, 0]);
+			const destination = end === entryEnd ? address.r : address.r + BigInt(direction);
 			const arrow = side === end ? '→' : '←';
-			const signZ = end * (STAIR_RAMP_END + 0.58);
-			const signY = y + HALL_HEIGHT - 0.37;
-			const front = end === 1 ? Math.PI : 0;
-			box(wood, [1.68, 0.45, 0.08], [x, signY, signZ], true);
-			for (const hanger of SIDES) {
-				box(trim, [0.035, 0.095, 0.035], [x + hanger * 0.58, y + HALL_HEIGHT - 0.102, signZ]);
-			}
 			label(
-				`HALLWAY R ${formatCoordinate(floorNumber)} ${arrow}`,
+				`HALLWAY R ${formatCoordinate(destination)} ${arrow}`,
 				1.62,
-				[x, signY, signZ - end * 0.042],
-				front
-			);
-			label(
-				`STAIRS ${otherFloor > floorNumber ? 'UP' : 'DOWN'} · R ${formatCoordinate(otherFloor)}`,
-				1.62,
-				[x, signY, signZ + end * 0.042],
-				front + Math.PI
+				[x, signY, -end * 0.042],
+				end === 1 ? Math.PI : 0
 			);
 		}
 
