@@ -62,17 +62,17 @@
 				<button class="primary-action" type="button" bind:this={enterButton} onclick={onEnter}>
 					Enter the library
 				</button>
-				<button type="button" onclick={() => showStartView('search')}>Find a passage</button>
+				<button type="button" onclick={() => showStartView('search')}>Search the library</button>
 				<button type="button" onclick={() => showStartView('room')}>Choose a starting room</button>
 			</div>
 		{:else}
 			<h2 class="hud-title" tabindex="-1" bind:this={startPanelHeading}>
-				{startView === 'search' ? 'Find a passage' : 'Choose a starting room'}
+				{startView === 'search' ? 'Search the library' : 'Choose a starting room'}
 			</h2>
 			{#if startView === 'search'}
 				<form class="start-fields" onsubmit={onSearch}>
 					<label>
-						Passage text
+						Text to find
 						<input type="search" bind:value={query} autocomplete="off" />
 					</label>
 					<LibrarySearchOptions bind:mode={searchMode} bind:startOnFirstLine />
