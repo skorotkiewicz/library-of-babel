@@ -8,7 +8,7 @@ import {
 	STAIR_LANDING_EDGE,
 	STAIR_RAMP_END,
 	STAIR_WIDTH,
-	nearestStairwell,
+	stairwellInDirection,
 	stairUpSide,
 	type HallSide
 } from './hallway';
@@ -303,7 +303,6 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 	}
 
 	addHallSurfaces(0);
-	const nearest = nearestStairwell(address.q);
 	for (const side of SIDES) {
 		const wallX = side * HALL_HALF_WIDTH;
 		box(wood, [0.18, 0.16, HALL_HALF_LENGTH * 2], [wallX, HALL_HEIGHT - 0.07, 0]);
@@ -319,10 +318,10 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 			addStairWing(side, direction);
 		} else {
 			wallSpan(side, -HALL_HALF_LENGTH, HALL_HALF_LENGTH);
-			const heading = nearest > address.q ? 1 : -1;
-			const arrow = heading === side ? '→' : '←';
+			const target = stairwellInDirection(address.q, side);
+			// The signs face opposite walls, so a right arrow points toward opposite ends.
 			label(
-				`STAIRS Q ${formatCoordinate(nearest)} ${arrow}`,
+				`STAIRS Q ${formatCoordinate(target)} →`,
 				1.8,
 				[wallX - side * 0.013, 1.76, side * 1.9],
 				(-side * Math.PI) / 2

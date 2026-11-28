@@ -27,9 +27,9 @@ export function stairUpSide({ q, r }: Room): HallSide | 0 {
 	return r % 2n === 0n ? 1 : -1;
 }
 
-export function nearestStairwell(q: bigint) {
+export function stairwellInDirection(q: bigint, direction: HallSide) {
 	const fromLower = ((q % STAIR_SPACING) + STAIR_SPACING) % STAIR_SPACING;
-	return fromLower <= STAIR_SPACING / 2n ? q - fromLower : q + STAIR_SPACING - fromLower;
+	return direction === -1 ? q - (fromLower || STAIR_SPACING) : q + STAIR_SPACING - fromLower;
 }
 
 export function moveInHallway(
