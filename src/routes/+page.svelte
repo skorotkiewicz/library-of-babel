@@ -10,7 +10,6 @@
 		makeTitle,
 		normalizeLibrarySearchText,
 		PAGE_COLUMN_COUNT,
-		PAGE_SYMBOL_COUNT,
 		SHELVES_PER_WALL,
 		VOLUMES_PER_SHELF,
 		type Book,
@@ -1868,7 +1867,6 @@
 								bind:this={librarySearchInput}
 								bind:value={librarySearchQuery}
 								autocomplete="off"
-								maxlength={PAGE_SYMBOL_COUNT}
 							/>
 							<label class="exact-match-option">
 								<input type="checkbox" bind:checked={exactMatch} />

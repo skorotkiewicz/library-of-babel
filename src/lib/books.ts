@@ -245,18 +245,14 @@ function positiveMod(value: bigint, modulus: bigint) {
 }
 
 export function normalizeLibrarySearchText(input: string) {
-	const text = input.toLowerCase().replace(/\s+/g, ' ').trim();
-	if (!text) return { text, error: 'Enter text to search.' };
+	const text = [...input.toLowerCase().replace(/\s/g, ' ')]
+		.filter((character) => ALPHABET.includes(character))
+		.join('')
+		.replace(/ +/g, ' ')
+		.trim();
+	if (!text) return { text, error: 'Enter a letter, comma, or period to search.' };
 	if (text.length > PAGE_SYMBOL_COUNT) {
 		return { text, error: `Search text must fit within ${PAGE_SYMBOL_COUNT} symbols.` };
-	}
-
-	const unsupported = [...new Set([...text].filter((character) => !ALPHABET.includes(character)))];
-	if (unsupported.length > 0) {
-		return {
-			text,
-			error: `Unsupported symbols for this library: ${unsupported.join(' ')}`
-		};
 	}
 
 	return { text, error: '' };

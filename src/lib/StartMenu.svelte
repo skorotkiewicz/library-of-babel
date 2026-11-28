@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { PAGE_SYMBOL_COUNT } from './books';
 
 	let {
 		q = $bindable(),
@@ -70,12 +69,7 @@
 				<form class="start-fields" onsubmit={onSearch}>
 					<label>
 						Passage text
-						<input
-							type="search"
-							bind:value={query}
-							autocomplete="off"
-							maxlength={PAGE_SYMBOL_COUNT}
-						/>
+						<input type="search" bind:value={query} autocomplete="off" />
 					</label>
 					<label class="exact-match-option">
 						<input type="checkbox" bind:checked={exactMatch} />
