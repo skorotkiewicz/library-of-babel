@@ -84,16 +84,28 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 		mesh.rotation.y = rotation;
 	}
 
-	function wallSpan(side: HallSide, start: number, end: number) {
+	function wallSpan(side: HallSide, start: number, end: number, elevation = 0) {
 		const length = end - start;
 		const center = (start + end) / 2;
 		const wallX = side * (HALL_HALF_WIDTH + WALL_DEPTH / 2);
 		const panelX = side * (HALL_HALF_WIDTH - 0.016);
-		box(wall, [WALL_DEPTH, HALL_HEIGHT, length], [wallX, HALL_HEIGHT / 2, center], true);
-		box(wood, [0.062, 0.91, length], [panelX, 0.455, center]);
-		box(wood, [0.15, 0.13, length], [panelX, 0.075, center]);
-		box(wood, [0.13, 0.102, length], [panelX, 0.955, center]);
-		box(trim, [0.08, 0.022, length], [panelX, 1.01, center]);
+		box(
+			wall,
+			[WALL_DEPTH, HALL_HEIGHT, length],
+			[wallX, elevation + HALL_HEIGHT / 2, center],
+			true
+		);
+		box(wood, [0.062, 0.91, length], [panelX, elevation + 0.455, center]);
+		box(wood, [0.15, 0.13, length], [panelX, elevation + 0.075, center]);
+		box(wood, [0.13, 0.102, length], [panelX, elevation + 0.955, center]);
+		box(trim, [0.08, 0.022, length], [panelX, elevation + 1.01, center]);
+	}
+
+	function addHallSurfaces(elevation: number) {
+		const width = HALL_HALF_WIDTH * 2;
+		const length = HALL_HALF_LENGTH * 2;
+		box(floor, [width, 0.18, length], [0, elevation - 0.09, 0], true);
+		box(wall, [width, 0.2, length], [0, elevation + HALL_HEIGHT + 0.1, 0], true);
 	}
 
 	function addSconce(side: HallSide, wallX: number, y: number, z: number) {
@@ -119,7 +131,7 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 		picture.rotation.y = (-side * Math.PI) / 2;
 	}
 
-	function addEnd(end: HallSide) {
+	function addEnd(end: HallSide, elevation = 0, interactive = true) {
 		const z = end * HALL_HALF_LENGTH;
 		const wallStart = DOOR_WIDTH / 2 + JAMB_REVEAL;
 		const jambWidth = HALL_HALF_WIDTH - wallStart;
@@ -127,39 +139,57 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 			box(
 				wall,
 				[jambWidth, HALL_HEIGHT, WALL_DEPTH],
-				[side * (wallStart + jambWidth / 2), HALL_HEIGHT / 2, z],
+				[side * (wallStart + jambWidth / 2), elevation + HALL_HEIGHT / 2, z],
 				true
 			);
 			box(
 				wood,
 				[FRAME_DEPTH, DOOR_HEIGHT, 0.27],
-				[side * (DOOR_WIDTH / 2 + FRAME_DEPTH / 2), DOOR_HEIGHT / 2, z]
+				[side * (DOOR_WIDTH / 2 + FRAME_DEPTH / 2), elevation + DOOR_HEIGHT / 2, z]
 			);
 		}
 		box(
 			wood,
 			[DOOR_WIDTH + 2 * FRAME_DEPTH, HALL_HEIGHT - DOOR_HEIGHT, 0.27],
-			[0, (HALL_HEIGHT + DOOR_HEIGHT) / 2, z],
+			[0, elevation + (HALL_HEIGHT + DOOR_HEIGHT) / 2, z],
 			true
 		);
-		box(trim, [DOOR_WIDTH + 2 * FRAME_DEPTH, 0.026, 0.29], [0, DOOR_HEIGHT + 0.025, z]);
-
-		const mesh = new THREE.Mesh(portalGeometry, portal);
-		mesh.position.set(0, DOOR_HEIGHT / 2, z - end * 0.12);
-		mesh.scale.y = (DOOR_HEIGHT - 0.08) / portalGeometry.parameters.height;
+		box(trim, [DOOR_WIDTH + 2 * FRAME_DEPTH, 0.026, 0.29], [0, elevation + DOOR_HEIGHT + 0.025, z]);
 		const rotation = end === 1 ? Math.PI : 0;
-		mesh.rotation.y = rotation;
-		group.add(mesh);
 		const { group: doorway, woodwork } = buildClosedDoorway(DOOR_WIDTH, DOOR_HEIGHT, {
 			wood,
 			trim
 		});
-		doorway.position.z = z;
+		doorway.position.set(0, elevation, z);
 		doorway.rotation.y = end === 1 ? 0 : Math.PI;
 		group.add(doorway);
-		portals.push({ end, mesh, woodwork });
+		if (interactive) {
+			const mesh = new THREE.Mesh(portalGeometry, portal);
+			mesh.position.set(0, elevation + DOOR_HEIGHT / 2, z - end * 0.12);
+			mesh.scale.y = (DOOR_HEIGHT - 0.08) / portalGeometry.parameters.height;
+			mesh.rotation.y = rotation;
+			group.add(mesh);
+			portals.push({ end, mesh, woodwork });
+		}
 		const target = end === 1 ? address.q + 1n : address.q;
-		label(`READING ROOM Q ${formatCoordinate(target)}`, 1.7, [0, 3.09, z - end * 0.147], rotation);
+		label(
+			`READING ROOM Q ${formatCoordinate(target)}`,
+			1.7,
+			[0, elevation + 3.09, z - end * 0.147],
+			rotation
+		);
+	}
+
+	function addLandingHall(side: HallSide, end: HallSide, elevation: number) {
+		const openingStart = end === 1 ? STAIR_RAMP_END : -STAIR_LANDING_EDGE;
+		const openingEnd = end === 1 ? STAIR_LANDING_EDGE : -STAIR_RAMP_END;
+		addHallSurfaces(elevation);
+		wallSpan(side, -HALL_HALF_LENGTH, openingStart, elevation);
+		wallSpan(side, openingEnd, HALL_HALF_LENGTH, elevation);
+		const opposite = side === 1 ? -1 : 1;
+		wallSpan(opposite, -HALL_HALF_LENGTH, HALL_HALF_LENGTH, elevation);
+		addSconce(opposite, opposite * HALL_HALF_WIDTH, elevation + 2.42, end * 5.55);
+		for (const cap of SIDES) addEnd(cap, elevation, false);
 	}
 
 	function addStairWing(side: HallSide, direction: HallSide) {
@@ -211,15 +241,23 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 		for (const end of SIDES) {
 			const y = end === entryEnd ? 0 : rise;
 			const z = end * (STAIR_RAMP_END + landingDepth / 2);
-			const landingWidth = end === entryEnd ? STAIR_WIDTH : deckWidth;
-			box(floor, [landingWidth, 0.15, landingDepth], [x, y - 0.075, z], true);
-			box(wall, [deckWidth, 0.16, landingDepth], [x, y + HALL_HEIGHT, z], true);
+			box(floor, [STAIR_WIDTH, 0.15, landingDepth], [x, y - 0.075, z], true);
+			box(wall, [STAIR_WIDTH, 0.16, landingDepth], [x, y + HALL_HEIGHT, z], true);
 			box(wall, [WALL_DEPTH, HALL_HEIGHT, landingDepth], [outerX, y + HALL_HEIGHT / 2, z], true);
 			box(
 				wall,
 				[deckWidth, HALL_HEIGHT, WALL_DEPTH],
 				[x, y + HALL_HEIGHT / 2, end * STAIR_LANDING_EDGE],
 				true
+			);
+			if (end !== entryEnd) addLandingHall(side, end, y);
+			const floorNumber = end === entryEnd ? address.r : address.r + BigInt(direction);
+			const arrow = side === end ? '→' : '←';
+			label(
+				`HALLWAY R ${formatCoordinate(floorNumber)} ${arrow}`,
+				1.62,
+				[x, y + 1.8, end * (STAIR_LANDING_EDGE - WALL_DEPTH / 2 - 0.012)],
+				end === 1 ? Math.PI : 0
 			);
 		}
 
@@ -256,8 +294,7 @@ export function buildHallwayScene(address: Room, options: HallwaySceneOptions) {
 		);
 	}
 
-	box(floor, [HALL_HALF_WIDTH * 2, 0.18, HALL_HALF_LENGTH * 2], [0, -0.09, 0], true);
-	box(wall, [HALL_HALF_WIDTH * 2, 0.2, HALL_HALF_LENGTH * 2], [0, HALL_HEIGHT + 0.1, 0], true);
+	addHallSurfaces(0);
 	const nearest = nearestStairwell(address.q);
 	for (const side of SIDES) {
 		const wallX = side * HALL_HALF_WIDTH;
