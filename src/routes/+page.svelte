@@ -2047,13 +2047,16 @@
 		color: var(--muted);
 	}
 
-	:global(button:focus-visible) {
+	/*:global(button:focus-visible) {
 		text-decoration: underline;
 		text-decoration-thickness: 2px;
-		text-underline-offset: 0.25em;
+		text-underline-offset: 0.25em;*/
+	:global(button:focus-visible),
+	:global(input:focus-visible) {
+		filter: brightness(1.3);
 	}
 
-	:global(input:focus-visible),
+	/*:global(input:focus-visible),*/
 	:global(.library-shell summary:focus-visible) {
 		outline: 2px solid var(--gold-2);
 		outline-offset: 3px;
