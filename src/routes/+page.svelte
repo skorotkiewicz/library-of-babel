@@ -2,6 +2,24 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import * as THREE from 'three';
+	import BookReader from '$lib/BookReader.svelte';
+	import RoomChat, { type ChatMessage } from '$lib/RoomChat.svelte';
+	import StartMenu from '$lib/StartMenu.svelte';
+	import {
+		compactBookAddressString,
+		findTextInLibrary,
+		makeTitle,
+		normalizeLibrarySearchText,
+		PAGE_COLUMN_COUNT,
+		PAGE_SYMBOL_COUNT,
+		SHELVES_PER_WALL,
+		VOLUMES_PER_SHELF,
+		type Book,
+		type Room
+	} from '$lib/books';
+	import { clamp } from '$lib/numbers';
+	import { fnv1a, mulberry32 } from '$lib/random';
+	import { createRoomAudio } from '$lib/room-audio.svelte';
 	import { createRoomNavigator, movementSeconds, PASSAGE_EXIT_DEPTH } from '$lib/navigation';
 
 	const HEX_R = 11.4;
@@ -28,34 +46,12 @@
 		'k',
 		'l'
 	];
-	const SHELVES_PER_WALL = 5;
 	const FIRST_SHELF_TOP = 0.63;
 	const SHELF_SPACING = 0.88;
 	const SHELF_THICKNESS = 0.12;
 	const SHELF_BACK = 0.14;
 	const SHELF_DEPTH = 0.78;
 	const SHELF_FRONT = SHELF_BACK + SHELF_DEPTH;
-	const VOLUMES_PER_SHELF = 32;
-	const PAGES_PER_VOLUME = 410;
-	const ALPHABET = 'abcdefghijklmnopqrstuvwxyz, .';
-	const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
-	const PAGE_LINE_COUNT = 40;
-	const PAGE_COLUMN_COUNT = 80;
-	const PAGE_SYMBOL_COUNT = PAGE_LINE_COUNT * PAGE_COLUMN_COUNT;
-	const PAGE_RADIX = BigInt(ALPHABET.length);
-	const PAGE_HALF_SYMBOL_COUNT = PAGE_SYMBOL_COUNT / 2;
-	const PAGE_HALF_SPACE = PAGE_RADIX ** BigInt(PAGE_HALF_SYMBOL_COUNT);
-	const PAGE_SPACE = PAGE_HALF_SPACE * PAGE_HALF_SPACE;
-	const PAGES_PER_ROOM = BigInt(4 * SHELVES_PER_WALL * VOLUMES_PER_SHELF * PAGES_PER_VOLUME);
-	const PAGE_LCG_A = PAGE_SPACE - (1n << 1024n) + 2n;
-	const PAGE_LCG_C = PAGE_SPACE - (1n << 768n) + 2n;
-	const PAGE_FEISTEL_KEYS = [
-		0x9e3779b97f4a7c15n,
-		0xbf58476d1ce4e5b9n,
-		0x94d049bb133111ebn,
-		0x2545f4914f6cdd1dn,
-		0xda942042e4dd58b5n
-	];
 	const PASSAGE_SIDES = [0, 3];
 	const BOOK_SIDES = [1, 2, 4, 5];
 	const SPINE_COLORS = [
@@ -72,29 +68,8 @@
 	const ROOM_KEY_HASH_OFFSET = 0x6c62272e07bb014262b821756295c58dn;
 	const ROOM_KEY_HASH_PRIME = 0x0000000001000000000000000000013bn;
 	const ROOM_KEY_HASH_MASK = (1n << 128n) - 1n;
-	const ROOM_AUDIO_MASTER_LEVEL = 0.24;
-	const ROOM_AUDIO_FADE_SECONDS = 1.4;
-	const ROOM_AUDIO_SCALES = [
-		[0, 2, 3, 5, 7, 10],
-		[0, 2, 4, 7, 9],
-		[0, 3, 5, 6, 7, 10],
-		[0, 2, 5, 7, 9],
-		[0, 2, 4, 6, 8, 10]
-	];
-
-	type Room = {
-		q: bigint;
-		r: bigint;
-	};
-
-	type BookData = {
+	type BookData = Book & {
 		type?: 'book';
-		q: bigint;
-		r: bigint;
-		wall: number;
-		shelf: number;
-		volume: number;
-		title: string;
 		baseMaterial?: THREE.Material | THREE.Material[];
 		spineMat?: THREE.MeshStandardMaterial;
 	};
@@ -107,22 +82,6 @@
 
 	type Hoverable = THREE.Mesh & {
 		userData: BookData | PortalData;
-	};
-
-	type TextMatch = {
-		start: number;
-		end: number;
-	};
-
-	type TextSegment = {
-		text: string;
-		hit: boolean;
-		active?: boolean;
-	};
-
-	type LibrarySearchResult = {
-		book: BookData;
-		page: number;
 	};
 
 	type RemoteUser = {
@@ -144,31 +103,6 @@
 		group: THREE.Group;
 		target: THREE.Vector3;
 		yaw: number;
-	};
-
-	type ChatMessage = {
-		id: string;
-		userId: string;
-		name: string;
-		text: string;
-		time: number;
-	};
-
-	type RoomAudioLayer = {
-		input: GainNode;
-		output: GainNode;
-		timers: number[];
-		nodes: Set<AudioNode>;
-		sources: Set<AudioScheduledSourceNode>;
-		stopped: boolean;
-	};
-
-	type RoomAudioPalette = {
-		scale: number[];
-		rootMidi: number;
-		noteSeconds: number;
-		motif: number[];
-		panPhase: number;
 	};
 
 	type ServerMessage =
@@ -194,35 +128,21 @@
 	];
 
 	let sceneHost = $state<HTMLDivElement | null>(null);
-	let bookModalMain = $state<HTMLDivElement | null>(null);
-	let pageTextElement = $state<HTMLPreElement | null>(null);
-	let chatLogElement = $state<HTMLDivElement | null>(null);
-	let enterButton = $state<HTMLButtonElement | null>(null);
-	let startPanelHeading = $state<HTMLHeadingElement | null>(null);
 	let lookButton = $state<HTMLButtonElement | null>(null);
-	let closeBookButton = $state<HTMLButtonElement | null>(null);
 	let jumpInput = $state<HTMLInputElement | null>(null);
 
 	let startOpen = $state(true);
-	let startView = $state<'menu' | 'search' | 'room'>('menu');
 	let startQ = $state('0');
 	let startR = $state('0');
 	let playerName = $state('');
 	let currentRoom = $state<Room>({ q: 0n, r: 0n });
+	let bookSession = $state<{ book: Book; page: number; search: string } | null>(null);
+	let bookOpen = $derived(bookSession !== null);
 	let jumpOpen = $state(false);
 	let jumpQ = $state('0');
 	let jumpR = $state('0');
-	let bookOpen = $state(false);
-	let currentBook = $state<BookData | null>(null);
-	let currentBookPage = $state(1);
-	let currentPageText = $state('');
 	let librarySearchQuery = $state('');
 	let librarySearchStatus = $state('');
-	let searchQuery = $state('');
-	let searchStatus = $state('No search');
-	let searchMatches = $state<TextMatch[]>([]);
-	let activeSearchMatch = $state(-1);
-	let pageSegments = $state<TextSegment[]>([]);
 	let hoverText = $state('');
 	let hoverVisible = $state(false);
 	let toastMessage = $state('');
@@ -231,35 +151,24 @@
 	let wsStatus = $state<'offline' | 'connecting' | 'online'>('offline');
 	let activeUsers = $state<RemoteUser[]>([]);
 	let chatMessages = $state<ChatMessage[]>([]);
-	let chatDraft = $state('');
-	let audioEnabled = $state(false);
-	let footstepsEnabled = $state(true);
-	let audioStatus = $state<'off' | 'starting' | 'on' | 'unavailable'>('off');
+	const audio = createRoomAudio(() => currentRoom, showToast);
 
 	let roomAddressText = $derived(roomAddressDisplay(currentRoom));
-	let currentBookAddress = $derived(
-		currentBook ? compactBookAddressString(currentBook, currentBookPage) : ''
-	);
 	let lookLocked = $state(false);
 	let lookHint = $state('');
 	let touchControls = $state(false);
 	let chatOpen = $state(false);
 	let canSearchLibrary = $derived(librarySearchQuery.trim().length > 0);
-	let canSendChat = $derived(wsStatus === 'online' && chatDraft.trim().length > 0);
 	let audioButtonLabel = $derived(
-		audioStatus === 'on'
+		audio.status === 'on'
 			? 'Ambient sound on'
-			: audioStatus === 'starting'
+			: audio.status === 'starting'
 				? 'Starting ambient sound'
-				: audioStatus === 'unavailable'
+				: audio.status === 'unavailable'
 					? 'Ambient sound unavailable'
 					: 'Ambient sound off'
 	);
 	let displayPlayerName = $derived(normalizedPlayerName());
-	let connectionLabel = $derived(
-		wsStatus === 'online' ? 'Live' : wsStatus === 'connecting' ? 'Connecting' : 'Offline'
-	);
-
 	let scene!: THREE.Scene;
 	let camera!: THREE.PerspectiveCamera;
 	let renderer!: THREE.WebGLRenderer;
@@ -316,18 +225,12 @@
 	let lastFrame: number | undefined;
 	let pointerGesture: { id: number; x: number; y: number; distance: number } | undefined;
 	let toastTimer = 0;
-	let pageLcgAInverse: bigint | null = null;
 	let websocket: WebSocket | null = null;
 	let clientId = $state('');
 	let reconnectTimer = 0;
 	let destroyed = false;
 	let lastStateSentAt = 0;
 	let lastStatePayload = '';
-	let audioContext: AudioContext | null = null;
-	let audioMaster: GainNode | null = null;
-	let footstepBuffer: AudioBuffer | null = null;
-	let roomAudioLayer: RoomAudioLayer | null = null;
-
 	onMount(() => {
 		playerName = loadPlayerName();
 
@@ -338,7 +241,6 @@
 		}
 
 		setupScene();
-		resetSearch(true);
 		makeRoom(parseRoomCoordinate(startQ), parseRoomCoordinate(startR));
 		frameId = requestAnimationFrame(animate);
 
@@ -356,7 +258,6 @@
 		window.addEventListener('blur', clearMovement);
 		document.addEventListener('pointerlockchange', handleLookLock);
 		document.addEventListener('pointerlockerror', lookCaptureFailed);
-		enterButton?.focus();
 		void detectRealtime();
 	});
 
@@ -366,7 +267,7 @@
 		window.clearTimeout(reconnectTimer);
 		cancelAnimationFrame(frameId);
 		disconnectRealtime();
-		destroyRoomAudio();
+		audio.destroyRoomAudio();
 		releaseLookLock();
 		document.removeEventListener('pointerlockchange', handleLookLock);
 		document.removeEventListener('pointerlockerror', lookCaptureFailed);
@@ -724,256 +625,6 @@
 		return texture;
 	}
 
-	function fnv1a(str: string) {
-		let hash = 0x811c9dc5;
-		for (let i = 0; i < str.length; i++) {
-			hash ^= str.charCodeAt(i);
-			hash = Math.imul(hash, 0x01000193);
-		}
-		return hash >>> 0;
-	}
-
-	function mulberry32(seed: number) {
-		return function random() {
-			let t = (seed += 0x6d2b79f5);
-			t = Math.imul(t ^ (t >>> 15), t | 1);
-			t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-			return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-		};
-	}
-
-	function makeTitle(address: string) {
-		const random = mulberry32(fnv1a(`${address}|title`));
-		const words = 1 + Math.floor(random() * 3);
-		const output: string[] = [];
-		for (let word = 0; word < words; word++) {
-			const length = 3 + Math.floor(random() * 6);
-			let text = '';
-			for (let letter = 0; letter < length; letter++) {
-				text += LETTERS[Math.floor(random() * LETTERS.length)];
-			}
-			output.push(text);
-		}
-		return output.join(' ');
-	}
-
-	function generatePageText(book: BookData, page: number) {
-		let state = permutePageState(pageAddressIndex(book, page));
-		const lines: string[] = [];
-		for (let line = 0; line < PAGE_LINE_COUNT; line++) {
-			let text = '';
-			for (let column = 0; column < PAGE_COLUMN_COUNT; column++) {
-				const index = Number(state % PAGE_RADIX);
-				text += ALPHABET[index];
-				state /= PAGE_RADIX;
-			}
-			lines.push(text);
-		}
-		return lines.join('\n');
-	}
-
-	function pageAddressIndex(book: BookData, page: number) {
-		const roomIndex = cantorPair(signedToNatural(book.q), signedToNatural(book.r));
-		const wallIndex = BigInt(book.wall - 1);
-		const shelfIndex = BigInt(book.shelf - 1);
-		const volumeIndex = BigInt(book.volume - 1);
-		const pageIndex = BigInt(clamp(parseIntSafe(page, 1), 1, PAGES_PER_VOLUME) - 1);
-		const bookPageIndex =
-			((wallIndex * BigInt(SHELVES_PER_WALL) + shelfIndex) * BigInt(VOLUMES_PER_SHELF) +
-				volumeIndex) *
-				BigInt(PAGES_PER_VOLUME) +
-			pageIndex;
-
-		return (roomIndex * PAGES_PER_ROOM + bookPageIndex) % PAGE_SPACE;
-	}
-
-	function findTextInLibrary(text: string): LibrarySearchResult {
-		const pageState = encodeSearchPageState(text);
-		const addressIndex = invertPageState(pageState);
-		return decodePageAddress(addressIndex);
-	}
-
-	function encodeSearchPageState(text: string) {
-		const random = mulberry32(fnv1a(`${text}|search-fill`));
-		let state = 0n;
-		let place = 1n;
-
-		for (let position = 0; position < PAGE_SYMBOL_COUNT; position++) {
-			const character =
-				position < text.length ? text[position] : ALPHABET[Math.floor(random() * ALPHABET.length)];
-			const index = BigInt(ALPHABET.indexOf(character));
-			state += index * place;
-			place *= PAGE_RADIX;
-		}
-
-		return state;
-	}
-
-	function permutePageState(index: bigint) {
-		let state = (PAGE_LCG_A * index + PAGE_LCG_C) % PAGE_SPACE;
-		let left = state / PAGE_HALF_SPACE;
-		let right = state % PAGE_HALF_SPACE;
-
-		for (const key of PAGE_FEISTEL_KEYS) {
-			const mixed = positiveMod(left + pageRoundFunction(right, key), PAGE_HALF_SPACE);
-			left = right;
-			right = mixed;
-		}
-
-		return left * PAGE_HALF_SPACE + right;
-	}
-
-	function invertPageState(pageState: bigint) {
-		let left = pageState / PAGE_HALF_SPACE;
-		let right = pageState % PAGE_HALF_SPACE;
-
-		for (let index = PAGE_FEISTEL_KEYS.length - 1; index >= 0; index--) {
-			const key = PAGE_FEISTEL_KEYS[index];
-			const previousLeft = positiveMod(right - pageRoundFunction(left, key), PAGE_HALF_SPACE);
-			right = left;
-			left = previousLeft;
-		}
-
-		const lcgState = left * PAGE_HALF_SPACE + right;
-		return positiveMod(
-			getPageLcgAInverse() * positiveMod(lcgState - PAGE_LCG_C, PAGE_SPACE),
-			PAGE_SPACE
-		);
-	}
-
-	function decodePageAddress(index: bigint): LibrarySearchResult {
-		let bookPageIndex = index % PAGES_PER_ROOM;
-		const roomIndex = index / PAGES_PER_ROOM;
-
-		const page = Number(bookPageIndex % BigInt(PAGES_PER_VOLUME)) + 1;
-		bookPageIndex /= BigInt(PAGES_PER_VOLUME);
-		const volume = Number(bookPageIndex % BigInt(VOLUMES_PER_SHELF)) + 1;
-		bookPageIndex /= BigInt(VOLUMES_PER_SHELF);
-		const shelf = Number(bookPageIndex % BigInt(SHELVES_PER_WALL)) + 1;
-		bookPageIndex /= BigInt(SHELVES_PER_WALL);
-		const wall = Number(bookPageIndex) + 1;
-		const [naturalQ, naturalR] = cantorUnpair(roomIndex);
-		const q = naturalToSigned(naturalQ);
-		const r = naturalToSigned(naturalR);
-
-		const book = {
-			type: 'book' as const,
-			q,
-			r,
-			wall,
-			shelf,
-			volume,
-			title: makeTitle(`${q},${r},${wall},${shelf},${volume}`)
-		};
-
-		return { book, page };
-	}
-
-	function pageRoundFunction(value: bigint, key: bigint) {
-		let mixed = positiveMod(value + key, PAGE_HALF_SPACE);
-		mixed = positiveMod(mixed * (PAGE_LCG_A % PAGE_HALF_SPACE) + PAGE_LCG_C + key, PAGE_HALF_SPACE);
-		mixed ^= mixed >> 97n;
-		mixed = positiveMod(mixed * 0x9e3779b97f4a7c15n + key, PAGE_HALF_SPACE);
-		mixed ^= mixed >> 53n;
-		return positiveMod(mixed, PAGE_HALF_SPACE);
-	}
-
-	function getPageLcgAInverse() {
-		pageLcgAInverse ??= modularInverse(PAGE_LCG_A, PAGE_SPACE);
-		return pageLcgAInverse;
-	}
-
-	function modularInverse(value: bigint, modulus: bigint) {
-		let previousCoefficient = 0n;
-		let coefficient = 1n;
-		let previousRemainder = modulus;
-		let remainder = positiveMod(value, modulus);
-
-		while (remainder !== 0n) {
-			const quotient = previousRemainder / remainder;
-			[previousCoefficient, coefficient] = [
-				coefficient,
-				previousCoefficient - quotient * coefficient
-			];
-			[previousRemainder, remainder] = [remainder, previousRemainder - quotient * remainder];
-		}
-
-		if (previousRemainder !== 1n) {
-			throw new Error('Page permutation is not invertible.');
-		}
-
-		return positiveMod(previousCoefficient, modulus);
-	}
-
-	function signedToNatural(value: bigint) {
-		return value >= 0n ? value * 2n : -value * 2n - 1n;
-	}
-
-	function naturalToSigned(value: bigint) {
-		return value % 2n === 0n ? value / 2n : -(value + 1n) / 2n;
-	}
-
-	function cantorPair(a: bigint, b: bigint) {
-		const sum = a + b;
-		return (sum * (sum + 1n)) / 2n + b;
-	}
-
-	function cantorUnpair(value: bigint): [bigint, bigint] {
-		const diagonal = (integerSqrt(8n * value + 1n) - 1n) / 2n;
-		const diagonalStart = (diagonal * (diagonal + 1n)) / 2n;
-		const b = value - diagonalStart;
-		return [diagonal - b, b];
-	}
-
-	function integerSqrt(value: bigint) {
-		if (value < 0n) throw new Error('Cannot take square root of a negative bigint.');
-		if (value < 2n) return value;
-
-		let estimate = 1n << BigInt(Math.ceil(value.toString(2).length / 2));
-		while (true) {
-			const next = (estimate + value / estimate) >> 1n;
-			if (next >= estimate) return estimate;
-			estimate = next;
-		}
-	}
-
-	function positiveMod(value: bigint, modulus: bigint) {
-		const result = value % modulus;
-		return result >= 0n ? result : result + modulus;
-	}
-
-	function normalizeLibrarySearchText(input: string) {
-		const text = input.toLowerCase().replace(/\s+/g, ' ').trim();
-		if (!text) return { text, error: 'Enter text to search.' };
-		if (text.length > PAGE_SYMBOL_COUNT) {
-			return { text, error: `Search text must fit within ${PAGE_SYMBOL_COUNT} symbols.` };
-		}
-
-		const unsupported = [
-			...new Set([...text].filter((character) => !ALPHABET.includes(character)))
-		];
-		if (unsupported.length > 0) {
-			return {
-				text,
-				error: `Unsupported symbols for this library: ${unsupported.join(' ')}`
-			};
-		}
-
-		return { text, error: '' };
-	}
-
-	function bookAddressString(book: BookData, page = currentBookPage) {
-		const s = -book.q - book.r;
-		return `hex(q:${book.q}, r:${book.r}, s:${s}) / wall:${book.wall} / shelf:${book.shelf} / volume:${book.volume} / page:${page}`;
-	}
-
-	function compactBookAddressString(book: BookData, page = currentBookPage) {
-		const s = -book.q - book.r;
-		return `hex(q:${formatCoordinatePrefix(book.q)}, r:${formatCoordinatePrefix(
-			book.r
-		)}, s:${formatCoordinatePrefix(s)}) / wall:${book.wall} / shelf:${book.shelf} / volume:${book.volume} / page:${page}`;
-	}
-
 	function sideInfo(index: number) {
 		return sides[index];
 	}
@@ -1008,7 +659,7 @@
 		bob = 0;
 		stepDistance = 0;
 		saveLastRoom(currentRoom);
-		if (audioStatus === 'on') transitionRoomAudio(currentRoom);
+		audio.transitionRoomAudio(currentRoom);
 
 		const floor = new THREE.Mesh(new THREE.CylinderGeometry(HEX_R, HEX_R, 0.16, 6), matFloor);
 		floor.position.y = -0.08;
@@ -1443,8 +1094,8 @@
 
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {
-			if (startOpen && startView !== 'menu') showStartView('menu');
-			else if (bookOpen || jumpOpen) closeModals();
+			if (startOpen) return;
+			if (bookOpen || jumpOpen) closeModals();
 			else releaseLookLock();
 			return;
 		}
@@ -1456,7 +1107,7 @@
 		const key = event.key.toLowerCase();
 		if (key === 'e' && !event.repeat) interact();
 		if (PLAY_KEYS.includes(key)) {
-			if (!event.repeat && audioContext?.state !== 'running') startFootsteps();
+			if (!event.repeat && !audio.running) audio.startFootsteps();
 			keys.add(key);
 			event.preventDefault();
 		}
@@ -1532,7 +1183,7 @@
 
 	function pressTouch(event: PointerEvent, key: string) {
 		if (!sceneIsActive() || event.button !== 0) return;
-		if (audioContext?.state !== 'running') startFootsteps();
+		if (!audio.running) audio.startFootsteps();
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 		touchKeys.set(event.pointerId, key);
 	}
@@ -1585,7 +1236,7 @@
 		stepDistance += traveled;
 		if (stepDistance > (sprinting ? 1.6 : 1.9)) {
 			stepDistance = 0;
-			playFootstep(sprinting);
+			audio.playFootstep(sprinting);
 		}
 		camera.position.set(
 			position.x,
@@ -1675,122 +1326,22 @@
 		else if (target?.userData.type === 'portal') enterNeighbor(target.userData.side);
 	}
 
-	function openBook(data: BookData, page = 1, initialSearch = '') {
+	function openBook(book: Book, page = 1, search = '') {
 		releaseLookLock();
 		keys.clear();
-		currentBook = { ...data };
-		currentBookPage = page;
-		searchQuery = initialSearch;
-		if (!initialSearch) resetSearch(true);
-		renderPage();
-		bookOpen = true;
-		void tick().then(() => closeBookButton?.focus());
-	}
-
-	function renderPage() {
-		if (!currentBook) return;
-		currentBookPage = clamp(parseIntSafe(currentBookPage, 1), 1, PAGES_PER_VOLUME);
-		currentPageText = generatePageText(currentBook, currentBookPage);
-		activeSearchMatch = -1;
-		const hasSearch = searchQuery.length > 0;
-		renderSearchHighlights(hasSearch);
-		if (!hasSearch || searchMatches.length === 0) {
-			void tick().then(() => {
-				if (bookModalMain) bookModalMain.scrollTop = 0;
-			});
-		}
-	}
-
-	function findTextMatches(text: string, query: string) {
-		if (!query) return [];
-		const haystack = text.toLowerCase();
-		const needle = query.toLowerCase();
-		const matches: TextMatch[] = [];
-		let start = 0;
-
-		while (start < haystack.length) {
-			const index = haystack.indexOf(needle, start);
-			if (index === -1) break;
-			matches.push({ start: index, end: index + needle.length });
-			start = index + Math.max(needle.length, 1);
-		}
-
-		return matches;
-	}
-
-	function renderSearchHighlights(scrollToMatch = false) {
-		searchMatches = findTextMatches(currentPageText, searchQuery);
-		if (searchMatches.length === 0) activeSearchMatch = -1;
-		if (searchMatches.length > 0 && activeSearchMatch === -1) activeSearchMatch = 0;
-		if (activeSearchMatch >= searchMatches.length) activeSearchMatch = 0;
-
-		const segments: TextSegment[] = [];
-		let cursor = 0;
-		for (const [index, match] of searchMatches.entries()) {
-			if (match.start > cursor)
-				segments.push({ text: currentPageText.slice(cursor, match.start), hit: false });
-			segments.push({
-				text: currentPageText.slice(match.start, match.end),
-				hit: true,
-				active: index === activeSearchMatch
-			});
-			cursor = match.end;
-		}
-		segments.push({ text: currentPageText.slice(cursor), hit: false });
-		pageSegments = segments;
-		updateSearchStatus();
-
-		if (scrollToMatch && activeSearchMatch !== -1) {
-			void tick().then(scrollActiveMatchIntoView);
-		}
-	}
-
-	function updateSearchStatus() {
-		if (!searchQuery) {
-			searchStatus = 'No search';
-		} else if (searchMatches.length === 0) {
-			searchStatus = '0 matches';
-		} else {
-			searchStatus = `${activeSearchMatch + 1} / ${searchMatches.length}`;
-		}
-	}
-
-	function resetSearch(clearInput = false) {
-		if (clearInput) searchQuery = '';
-		searchMatches = [];
-		activeSearchMatch = -1;
-		pageSegments = currentPageText ? [{ text: currentPageText, hit: false }] : [];
-		updateSearchStatus();
-	}
-
-	function scrollActiveMatchIntoView() {
-		const active = pageTextElement?.querySelector('.search-hit.active');
-		active?.scrollIntoView({ block: 'center', inline: 'nearest' });
-	}
-
-	function moveSearchMatch(delta: number) {
-		if (searchMatches.length === 0) return;
-		activeSearchMatch = (activeSearchMatch + delta + searchMatches.length) % searchMatches.length;
-		renderSearchHighlights(true);
+		bookSession = { book, page, search };
 	}
 
 	function closeModals() {
-		bookOpen = false;
+		bookSession = null;
 		jumpOpen = false;
 		keys.clear();
 		void tick().then(() => lookButton?.focus());
 	}
 
-	function showStartView(view: typeof startView) {
-		startView = view;
-		void tick().then(() => {
-			if (startOpen) (view === 'menu' ? enterButton : startPanelHeading)?.focus();
-		});
-	}
-
 	function enterLibrary() {
 		startOpen = false;
-		startFootsteps();
+		audio.startFootsteps();
 		savePlayerName(playerName);
 		jumpToRoom(parseRoomCoordinate(startQ), parseRoomCoordinate(startR));
 		connectRealtime();
@@ -1798,11 +1349,6 @@
 		void tick().then(() => {
 			if (!lookLocked) lookButton?.focus();
 		});
-	}
-
-	function randomStartRoom() {
-		startQ = String(Math.floor(Math.random() * 20001) - 10000);
-		startR = String(Math.floor(Math.random() * 20001) - 10000);
 	}
 
 	function openJumpModal() {
@@ -1836,7 +1382,7 @@
 			librarySearchStatus = `Found at ${compactBookAddressString(result.book, result.page)}`;
 			if (startOpen) {
 				startOpen = false;
-				startFootsteps();
+				audio.startFootsteps();
 				savePlayerName(playerName);
 				connectRealtime();
 			}
@@ -1849,27 +1395,6 @@
 			showToast('Found passage at line 1, column 1.');
 		} catch (error) {
 			librarySearchStatus = error instanceof Error ? error.message : 'Library search failed.';
-		}
-	}
-
-	function previousPage() {
-		currentBookPage = clamp(currentBookPage - 1, 1, PAGES_PER_VOLUME);
-		renderPage();
-	}
-
-	function nextPage() {
-		currentBookPage = clamp(currentBookPage + 1, 1, PAGES_PER_VOLUME);
-		renderPage();
-	}
-
-	async function copyCurrentAddress() {
-		if (!currentBook) return;
-		const text = `${bookAddressString(currentBook, currentBookPage)}\n${currentBook.title}`;
-		try {
-			await navigator.clipboard.writeText(text);
-			showToast('Book address copied.');
-		} catch {
-			showToast(text);
 		}
 	}
 
@@ -1981,7 +1506,6 @@
 			clearRemoteUsers();
 			for (const user of message.users) updateRemoteUser(user);
 			chatMessages = message.messages;
-			void tick().then(scrollChatToBottom);
 			return;
 		}
 
@@ -2002,7 +1526,6 @@
 
 		if (message.type === 'chat') {
 			chatMessages = [...chatMessages, message.message].slice(-80);
-			void tick().then(scrollChatToBottom);
 		}
 	}
 
@@ -2093,20 +1616,13 @@
 		}
 	}
 
-	function sendChat(event: SubmitEvent) {
-		event.preventDefault();
-		const text = chatDraft.trim();
-		if (!text) return;
+	function sendChat(text: string) {
 		if (wsStatus !== 'online') {
 			showToast('Room chat is offline.');
-			return;
+			return false;
 		}
 		sendRealtime({ type: 'chat', text });
-		chatDraft = '';
-	}
-
-	function scrollChatToBottom() {
-		if (chatLogElement) chatLogElement.scrollTop = chatLogElement.scrollHeight;
+		return true;
 	}
 
 	function normalizedPlayerName() {
@@ -2130,477 +1646,6 @@
 			hash = (hash * ROOM_KEY_HASH_PRIME) & ROOM_KEY_HASH_MASK;
 		}
 		return hash.toString(16).padStart(32, '0');
-	}
-
-	function toggleRoomAudio() {
-		if (audioStatus === 'starting' || audioStatus === 'unavailable') return;
-
-		if (audioEnabled) {
-			audioEnabled = false;
-			audioStatus = 'off';
-			fadeAudioMaster(0, 0.45);
-			if (roomAudioLayer) {
-				stopRoomAudioLayer(roomAudioLayer, 0.7);
-				roomAudioLayer = null;
-			}
-			showToast('Room audio muted.');
-			return;
-		}
-
-		audioEnabled = true;
-		audioStatus = 'starting';
-		void startRoomAudio();
-	}
-
-	async function startRoomAudio() {
-		const context = ensureAudioContext();
-		if (!context || !audioMaster) {
-			audioEnabled = false;
-			audioStatus = 'unavailable';
-			showToast('Audio is not available here.');
-			return;
-		}
-
-		try {
-			await context.resume();
-		} catch {
-			audioEnabled = false;
-			audioStatus = 'off';
-			showToast('Audio could not start.');
-			return;
-		}
-
-		audioStatus = 'on';
-		fadeAudioMaster(ROOM_AUDIO_MASTER_LEVEL, 0.65);
-		transitionRoomAudio(currentRoom);
-		showToast('Room audio on.');
-	}
-
-	function startFootsteps() {
-		if (!footstepsEnabled) return;
-		try {
-			const context = ensureAudioContext();
-			if (context && context.state !== 'running') void context.resume().catch(() => undefined);
-		} catch {
-			// Movement works when a browser cannot create a Web Audio context.
-		}
-	}
-
-	function toggleFootsteps() {
-		footstepsEnabled = !footstepsEnabled;
-		if (footstepsEnabled) startFootsteps();
-	}
-
-	function playFootstep(sprinting: boolean) {
-		const context = audioContext;
-		if (!footstepsEnabled || !context || context.state !== 'running') return;
-		const now = context.currentTime;
-		const duration = 0.12;
-		const step = context.createBufferSource();
-		footstepBuffer ??= createNoiseBuffer(context, duration, Math.random);
-		step.buffer = footstepBuffer;
-		const filter = context.createBiquadFilter();
-		filter.type = 'lowpass';
-		filter.frequency.value = 325;
-		const gain = context.createGain();
-		gain.gain.setValueAtTime((sprinting ? 0.36 : 0.29) * 0.68, now);
-		gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-		step.connect(filter);
-		filter.connect(gain);
-		gain.connect(context.destination);
-		step.onended = () => {
-			step.disconnect();
-			filter.disconnect();
-			gain.disconnect();
-		};
-		step.start(now);
-		step.stop(now + duration);
-	}
-
-	function ensureAudioContext() {
-		if (audioContext && audioContext.state !== 'closed') return audioContext;
-
-		const browserWindow = window as Window &
-			typeof globalThis & { webkitAudioContext?: typeof AudioContext };
-		const AudioContextCtor = browserWindow.AudioContext ?? browserWindow.webkitAudioContext;
-		if (!AudioContextCtor) return null;
-
-		audioContext = new AudioContextCtor();
-		audioMaster = audioContext.createGain();
-		audioMaster.gain.value = 0;
-		audioMaster.connect(audioContext.destination);
-		return audioContext;
-	}
-
-	function fadeAudioMaster(level: number, seconds: number) {
-		if (!audioContext || !audioMaster) return;
-		const now = audioContext.currentTime;
-		audioMaster.gain.cancelScheduledValues(now);
-		audioMaster.gain.setTargetAtTime(level, now, Math.max(0.03, seconds / 3));
-	}
-
-	function transitionRoomAudio(room: Room) {
-		if (!audioEnabled || audioStatus !== 'on') return;
-		const context = ensureAudioContext();
-		if (!context || !audioMaster) return;
-
-		const previous = roomAudioLayer;
-		const next = createRoomAudioLayer(room);
-
-		const now = context.currentTime;
-		next.output.gain.setValueAtTime(0, now);
-		next.output.gain.linearRampToValueAtTime(1, now + ROOM_AUDIO_FADE_SECONDS);
-		if (previous) stopRoomAudioLayer(previous, ROOM_AUDIO_FADE_SECONDS);
-	}
-
-	function createRoomAudioLayer(room: Room): RoomAudioLayer {
-		if (!audioContext || !audioMaster) throw new Error('Audio context is not ready.');
-
-		const address = `${room.q},${room.r}`;
-		const random = mulberry32(fnv1a(`${address}|audio`));
-		const textureRandom = mulberry32(fnv1a(`${address}|audio-texture`));
-		const impulseRandom = mulberry32(fnv1a(`${address}|audio-impulse`));
-		const layer: RoomAudioLayer = {
-			input: audioContext.createGain(),
-			output: audioContext.createGain(),
-			timers: [],
-			nodes: new Set(),
-			sources: new Set(),
-			stopped: false
-		};
-		rememberAudioNode(layer, layer.input);
-		rememberAudioNode(layer, layer.output);
-
-		const dry = rememberAudioNode(layer, audioContext.createGain());
-		const wet = rememberAudioNode(layer, audioContext.createGain());
-		const reverb = rememberAudioNode(layer, audioContext.createConvolver());
-		dry.gain.value = 0.82;
-		wet.gain.value = 0.28 + random() * 0.16;
-		reverb.buffer = createRoomImpulse(audioContext, impulseRandom, 2.5 + random() * 1.6, 2.2);
-
-		layer.input.connect(dry);
-		dry.connect(layer.output);
-		layer.input.connect(reverb);
-		reverb.connect(wet);
-		wet.connect(layer.output);
-		layer.output.connect(audioMaster);
-
-		const palette = createRoomAudioPalette(random);
-		startRoomDrone(layer, palette, random);
-		startRoomAir(layer, textureRandom);
-		roomAudioLayer = layer;
-		scheduleRoomMelody(layer, palette, random);
-		schedulePaperTexture(layer, textureRandom);
-		return layer;
-	}
-
-	function createRoomAudioPalette(random: () => number): RoomAudioPalette {
-		const scale =
-			ROOM_AUDIO_SCALES[Math.floor(random() * ROOM_AUDIO_SCALES.length)] ?? ROOM_AUDIO_SCALES[0];
-		const motifLength = 5 + Math.floor(random() * 5);
-		const motif: number[] = [];
-		for (let index = 0; index < motifLength; index++) {
-			motif.push(Math.floor(random() * scale.length));
-		}
-
-		return {
-			scale,
-			rootMidi: 38 + Math.floor(random() * 17),
-			noteSeconds: 3.6 + random() * 2.9,
-			motif,
-			panPhase: random() * Math.PI * 2
-		};
-	}
-
-	function startRoomDrone(layer: RoomAudioLayer, palette: RoomAudioPalette, random: () => number) {
-		if (!audioContext) return;
-
-		const filter = rememberAudioNode(layer, audioContext.createBiquadFilter());
-		const panner = rememberAudioNode(layer, audioContext.createStereoPanner());
-		filter.type = 'lowpass';
-		filter.frequency.value = 620 + random() * 520;
-		filter.Q.value = 0.58;
-		panner.pan.value = -0.18 + random() * 0.36;
-		filter.connect(panner);
-		panner.connect(layer.input);
-
-		const baseFrequency = midiToFrequency(palette.rootMidi - 12);
-		const partials: { ratio: number; gain: number; type: OscillatorType }[] = [
-			{ ratio: 0.5, gain: 0.028, type: 'sine' },
-			{ ratio: 0.75, gain: 0.014, type: 'triangle' },
-			{ ratio: 1, gain: 0.009, type: 'sine' }
-		];
-
-		for (const partial of partials) {
-			const oscillator = audioContext.createOscillator();
-			const gain = audioContext.createGain();
-			oscillator.type = partial.type;
-			oscillator.frequency.value = baseFrequency * partial.ratio;
-			oscillator.detune.value = (random() - 0.5) * 8;
-			gain.gain.value = partial.gain;
-			oscillator.connect(gain);
-			gain.connect(filter);
-			trackAudioSource(layer, oscillator, [gain]);
-			oscillator.start();
-		}
-
-		const lfo = audioContext.createOscillator();
-		const lfoGain = audioContext.createGain();
-		lfo.type = 'sine';
-		lfo.frequency.value = 0.012 + random() * 0.025;
-		lfoGain.gain.value = 0.16 + random() * 0.18;
-		lfo.connect(lfoGain);
-		lfoGain.connect(panner.pan);
-		trackAudioSource(layer, lfo, [lfoGain]);
-		lfo.start();
-	}
-
-	function startRoomAir(layer: RoomAudioLayer, random: () => number) {
-		if (!audioContext) return;
-
-		const source = audioContext.createBufferSource();
-		const filter = audioContext.createBiquadFilter();
-		const gain = audioContext.createGain();
-		const panner = audioContext.createStereoPanner();
-		source.buffer = createNoiseBuffer(audioContext, 3, random);
-		source.loop = true;
-		filter.type = 'bandpass';
-		filter.frequency.value = 700 + random() * 1400;
-		filter.Q.value = 0.45 + random() * 0.75;
-		gain.gain.value = 0.0045 + random() * 0.0045;
-		panner.pan.value = -0.28 + random() * 0.56;
-		source.connect(filter);
-		filter.connect(gain);
-		gain.connect(panner);
-		panner.connect(layer.input);
-		trackAudioSource(layer, source, [filter, gain, panner]);
-		source.start();
-	}
-
-	function scheduleRoomMelody(
-		layer: RoomAudioLayer,
-		palette: RoomAudioPalette,
-		random: () => number,
-		step = 0
-	) {
-		if (layer.stopped || roomAudioLayer !== layer || !audioEnabled) return;
-		const wait =
-			(step === 0 ? 0.35 + random() * 0.75 : palette.noteSeconds * (0.75 + random() * 0.5)) * 1000;
-		const timer = window.setTimeout(() => {
-			playRoomNote(layer, palette, random, step);
-			scheduleRoomMelody(layer, palette, random, step + 1);
-		}, wait);
-		layer.timers.push(timer);
-	}
-
-	function playRoomNote(
-		layer: RoomAudioLayer,
-		palette: RoomAudioPalette,
-		random: () => number,
-		step: number
-	) {
-		const degree = palette.motif[step % palette.motif.length] ?? 0;
-		const octave = random() > 0.72 ? 12 : 0;
-		const midi = palette.rootMidi + palette.scale[degree] + octave;
-		const pan = Math.sin(palette.panPhase + step * 1.37) * (0.38 + random() * 0.22);
-		const duration = 2.2 + random() * 2.6;
-		playSoftTone(layer, midiToFrequency(midi), duration, pan, 0.017 + random() * 0.013);
-
-		if (step % 4 === 0) {
-			playSoftTone(
-				layer,
-				midiToFrequency(palette.rootMidi - 12),
-				duration + 1.4,
-				-pan * 0.45,
-				0.008
-			);
-		}
-	}
-
-	function playSoftTone(
-		layer: RoomAudioLayer,
-		frequency: number,
-		duration: number,
-		pan: number,
-		peak: number
-	) {
-		if (!audioContext || layer.stopped) return;
-
-		const start = audioContext.currentTime + 0.03;
-		const oscillator = audioContext.createOscillator();
-		const filter = audioContext.createBiquadFilter();
-		const gain = audioContext.createGain();
-		const panner = audioContext.createStereoPanner();
-		oscillator.type = 'sine';
-		oscillator.frequency.setValueAtTime(frequency, start);
-		filter.type = 'lowpass';
-		filter.frequency.setValueAtTime(1500 + frequency * 0.9, start);
-		filter.Q.value = 0.52;
-		gain.gain.setValueAtTime(0.0001, start);
-		gain.gain.linearRampToValueAtTime(peak, start + 0.12);
-		gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-		panner.pan.setValueAtTime(pan, start);
-		oscillator.connect(filter);
-		filter.connect(gain);
-		gain.connect(panner);
-		panner.connect(layer.input);
-		trackAudioSource(layer, oscillator, [filter, gain, panner]);
-		oscillator.start(start);
-		oscillator.stop(start + duration + 0.08);
-	}
-
-	function schedulePaperTexture(layer: RoomAudioLayer, random: () => number) {
-		if (layer.stopped || roomAudioLayer !== layer || !audioEnabled) return;
-		const timer = window.setTimeout(
-			() => {
-				playPaperTick(layer, random);
-				schedulePaperTexture(layer, random);
-			},
-			1800 + random() * 5200
-		);
-		layer.timers.push(timer);
-	}
-
-	function playPaperTick(layer: RoomAudioLayer, random: () => number) {
-		if (!audioContext || layer.stopped) return;
-
-		const start = audioContext.currentTime + 0.02;
-		const duration = 0.055 + random() * 0.11;
-		const source = audioContext.createBufferSource();
-		const filter = audioContext.createBiquadFilter();
-		const gain = audioContext.createGain();
-		const panner = audioContext.createStereoPanner();
-		source.buffer = createNoiseBuffer(audioContext, duration, random);
-		filter.type = 'highpass';
-		filter.frequency.setValueAtTime(900 + random() * 1700, start);
-		filter.Q.value = 0.34;
-		gain.gain.setValueAtTime(0.0001, start);
-		gain.gain.linearRampToValueAtTime(0.009 + random() * 0.013, start + 0.008);
-		gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-		panner.pan.setValueAtTime(-0.8 + random() * 1.6, start);
-		source.connect(filter);
-		filter.connect(gain);
-		gain.connect(panner);
-		panner.connect(layer.input);
-		trackAudioSource(layer, source, [filter, gain, panner]);
-		source.start(start);
-		source.stop(start + duration + 0.03);
-	}
-
-	function rememberAudioNode<T extends AudioNode>(layer: RoomAudioLayer, node: T) {
-		layer.nodes.add(node);
-		return node;
-	}
-
-	function trackAudioSource(
-		layer: RoomAudioLayer,
-		source: AudioScheduledSourceNode,
-		nodes: AudioNode[]
-	) {
-		layer.sources.add(source);
-		layer.nodes.add(source);
-		for (const node of nodes) layer.nodes.add(node);
-		source.onended = () => {
-			layer.sources.delete(source);
-			for (const node of [source, ...nodes]) {
-				disconnectAudioNode(node);
-				layer.nodes.delete(node);
-			}
-		};
-	}
-
-	function stopRoomAudioLayer(layer: RoomAudioLayer, fadeSeconds: number) {
-		if (layer.stopped) return;
-		layer.stopped = true;
-		for (const timer of layer.timers) window.clearTimeout(timer);
-		layer.timers = [];
-
-		if (!audioContext) {
-			disconnectRoomAudioLayer(layer);
-			return;
-		}
-
-		const now = audioContext.currentTime;
-		layer.output.gain.cancelScheduledValues(now);
-		layer.output.gain.setTargetAtTime(0, now, Math.max(0.03, fadeSeconds / 3));
-		for (const source of layer.sources) {
-			try {
-				source.stop(now + fadeSeconds + 0.08);
-			} catch {
-				// Some one-shot sources may already have stopped naturally.
-			}
-		}
-
-		window.setTimeout(() => disconnectRoomAudioLayer(layer), (fadeSeconds + 0.2) * 1000);
-	}
-
-	function destroyRoomAudio() {
-		if (roomAudioLayer) {
-			const layer = roomAudioLayer;
-			roomAudioLayer = null;
-			layer.stopped = true;
-			for (const timer of layer.timers) window.clearTimeout(timer);
-			for (const source of layer.sources) {
-				try {
-					source.stop();
-				} catch {
-					// Already stopped sources do not need cleanup beyond disconnect.
-				}
-			}
-			disconnectRoomAudioLayer(layer);
-		}
-
-		if (audioContext && audioContext.state !== 'closed') void audioContext.close();
-		audioContext = null;
-		audioMaster = null;
-		footstepBuffer = null;
-	}
-
-	function disconnectRoomAudioLayer(layer: RoomAudioLayer) {
-		for (const source of layer.sources) disconnectAudioNode(source);
-		for (const node of layer.nodes) disconnectAudioNode(node);
-		layer.sources.clear();
-		layer.nodes.clear();
-	}
-
-	function disconnectAudioNode(node: AudioNode) {
-		try {
-			node.disconnect();
-		} catch {
-			// A node can be disconnected by its onended cleanup before layer cleanup runs.
-		}
-	}
-
-	function createRoomImpulse(
-		context: AudioContext,
-		random: () => number,
-		seconds: number,
-		decay: number
-	) {
-		const length = Math.max(1, Math.floor(context.sampleRate * seconds));
-		const impulse = context.createBuffer(2, length, context.sampleRate);
-		for (let channel = 0; channel < impulse.numberOfChannels; channel++) {
-			const data = impulse.getChannelData(channel);
-			for (let index = 0; index < length; index++) {
-				const envelope = (1 - index / length) ** decay;
-				data[index] = (random() * 2 - 1) * envelope;
-			}
-		}
-		return impulse;
-	}
-
-	function createNoiseBuffer(context: AudioContext, seconds: number, random: () => number) {
-		const length = Math.max(1, Math.floor(context.sampleRate * seconds));
-		const buffer = context.createBuffer(1, length, context.sampleRate);
-		const data = buffer.getChannelData(0);
-		for (let index = 0; index < length; index++) {
-			data[index] = random() * 2 - 1;
-		}
-		return buffer;
-	}
-
-	function midiToFrequency(note: number) {
-		return 440 * 2 ** ((note - 69) / 12);
 	}
 
 	function roundForWire(value: number) {
@@ -2638,15 +1683,6 @@
 		}, 1900);
 	}
 
-	function clamp(value: number, min: number, max: number) {
-		return Math.max(min, Math.min(max, value));
-	}
-
-	function parseIntSafe(value: unknown, fallback = 0) {
-		const number = typeof value === 'number' ? value : Number.parseInt(String(value), 10);
-		return Number.isFinite(number) ? Math.trunc(number) : fallback;
-	}
-
 	function roomAddressDisplay(room: Room) {
 		return `Q ${formatCoordinateCompact(room.q)} · R ${formatCoordinateCompact(
 			room.r
@@ -2661,14 +1697,6 @@
 		const headLength = Math.max(4, Math.floor((maxLength - sign.length - 3) / 2));
 		const tailLength = Math.max(4, maxLength - sign.length - 3 - headLength);
 		return `${sign}${unsigned.slice(0, headLength)}...${unsigned.slice(-tailLength)}`;
-	}
-
-	function formatCoordinatePrefix(value: bigint, digits = 3) {
-		const text = value.toString();
-		const sign = text.startsWith('-') ? '-' : '';
-		const unsigned = sign ? text.slice(1) : text;
-		if (unsigned.length <= digits) return text;
-		return `${sign}${unsigned.slice(0, digits)}...`;
 	}
 
 	function parseRoomCoordinate(value: unknown, fallback = 0n) {
@@ -2765,78 +1793,16 @@
 	<div class="scene-host" bind:this={sceneHost}></div>
 
 	{#if startOpen}
-		<div class="start" role="dialog" aria-modal="true" aria-labelledby="start-title">
-			<section class="start-card">
-				<h1 id="start-title">Library<br />of Babel</h1>
-				{#if startView === 'menu'}
-					<p class="subtitle">Explore hexagonal rooms and open books on the shelves.</p>
-					<div class="start-menu">
-						<button
-							class="primary-action"
-							type="button"
-							bind:this={enterButton}
-							onclick={enterLibrary}
-						>
-							Enter the library
-						</button>
-						<button type="button" onclick={() => showStartView('search')}>Find a passage</button>
-						<button type="button" onclick={() => showStartView('room')}
-							>Choose a starting room</button
-						>
-					</div>
-				{:else}
-					<h2 class="hud-title" tabindex="-1" bind:this={startPanelHeading}>
-						{startView === 'search' ? 'Find a passage' : 'Choose a starting room'}
-					</h2>
-					{#if startView === 'search'}
-						<form class="start-fields" onsubmit={searchEntireLibrary}>
-							<label>
-								Passage text
-								<input
-									type="search"
-									bind:value={librarySearchQuery}
-									autocomplete="off"
-									maxlength={PAGE_SYMBOL_COUNT}
-								/>
-							</label>
-							<button class="primary-action" type="submit" disabled={!canSearchLibrary}
-								>Find and open book</button
-							>
-							<div class="small search-result-status" role="status">{librarySearchStatus}</div>
-						</form>
-					{:else}
-						<form
-							class="start-fields"
-							onsubmit={(event) => {
-								event.preventDefault();
-								enterLibrary();
-							}}
-						>
-							<div class="start-coordinates">
-								<label>Room Q <input type="text" bind:value={startQ} /></label>
-								<label>Room R <input type="text" bind:value={startR} /></label>
-							</div>
-							<button type="button" onclick={randomStartRoom}>Pick a random room</button>
-							{#if realtimeEnabled}
-								<label>
-									Reader name
-									<input
-										type="text"
-										bind:value={playerName}
-										maxlength="32"
-										autocomplete="nickname"
-									/>
-								</label>
-							{/if}
-							<button class="primary-action" type="submit">Enter this room</button>
-						</form>
-					{/if}
-					<button class="start-back" type="button" onclick={() => showStartView('menu')}
-						>Back to menu</button
-					>
-				{/if}
-			</section>
-		</div>
+		<StartMenu
+			bind:q={startQ}
+			bind:r={startR}
+			bind:playerName
+			bind:query={librarySearchQuery}
+			searchStatus={librarySearchStatus}
+			{realtimeEnabled}
+			onEnter={enterLibrary}
+			onSearch={searchEntireLibrary}
+		/>
 	{/if}
 
 	{#if !startOpen}
@@ -2873,9 +1839,9 @@
 							<button
 								class="audio-button"
 								type="button"
-								aria-pressed={audioEnabled}
-								disabled={audioStatus === 'starting' || audioStatus === 'unavailable'}
-								onclick={toggleRoomAudio}>{audioButtonLabel}</button
+								aria-pressed={audio.enabled}
+								disabled={audio.status === 'starting' || audio.status === 'unavailable'}
+								onclick={audio.toggleRoomAudio}>{audioButtonLabel}</button
 							>
 						</div>
 						<details class="room-search">
@@ -2922,8 +1888,10 @@
 							</dl>
 							<div class="row">
 								<button type="button" onclick={() => jumpToRoom(0n, 0n)}>Return to origin</button>
-								<button type="button" aria-pressed={footstepsEnabled} onclick={toggleFootsteps}
-									>Footsteps</button
+								<button
+									type="button"
+									aria-pressed={audio.footstepsEnabled}
+									onclick={audio.toggleFootsteps}>Footsteps</button
 								>
 								<button
 									type="button"
@@ -2940,58 +1908,15 @@
 			</div>
 
 			{#if realtimeEnabled}
-				<details class="room-panel hud-card" bind:open={chatOpen}>
-					<summary class="room-panel-head">
-						<div>
-							<span class="hud-title">Room chat</span>
-							<div class="small">
-								{connectionLabel} · {activeUsers.length + 1} reader{activeUsers.length === 0
-									? ''
-									: 's'}
-							</div>
-						</div>
-						<span class:online={wsStatus === 'online'} class="status-dot" aria-hidden="true"></span>
-						<span aria-hidden="true">{chatOpen ? '−' : '+'}</span>
-					</summary>
-					{#if chatOpen}
-						<div class="reader-list" aria-label="readers in this room">
-							<span class="reader-chip self">{displayPlayerName}</span>
-							{#each activeUsers as user (user.id)}
-								<span class="reader-chip">{user.name}</span>
-							{/each}
-						</div>
-						<div class="chat-log" bind:this={chatLogElement} aria-live="polite">
-							{#if chatMessages.length === 0}
-								<div class="empty-chat">No messages in this room.</div>
-							{:else}
-								{#each chatMessages as message (message.id)}
-									<div class:self-message={message.userId === clientId} class="chat-message">
-										<div class="chat-meta">
-											<span>{message.name}</span>
-											<time datetime={new Date(message.time).toISOString()}>
-												{new Date(message.time).toLocaleTimeString([], {
-													hour: '2-digit',
-													minute: '2-digit'
-												})}
-											</time>
-										</div>
-										<div>{message.text}</div>
-									</div>
-								{/each}
-							{/if}
-						</div>
-						<form class="chat-form" onsubmit={sendChat}>
-							<input
-								type="text"
-								bind:value={chatDraft}
-								placeholder="Message this room"
-								maxlength="500"
-								autocomplete="off"
-							/>
-							<button type="submit" disabled={!canSendChat}>Send</button>
-						</form>
-					{/if}
-				</details>
+				<RoomChat
+					bind:open={chatOpen}
+					{wsStatus}
+					{activeUsers}
+					{displayPlayerName}
+					{chatMessages}
+					{clientId}
+					onSend={sendChat}
+				/>
 			{/if}
 
 			{#if touchControls && !chatOpen}
@@ -3020,103 +1945,16 @@
 		</div>
 	{/if}
 
-	{#if bookOpen && currentBook}
-		<div class="modal open" role="dialog" aria-modal="true" aria-labelledby="book-title">
-			<div class="modal-card">
-				<div class="modal-head">
-					<div>
-						<div class="hud-title" id="book-title">“{currentBook.title}”</div>
-						<div class="small address">{currentBookAddress}</div>
-					</div>
-					<button type="button" bind:this={closeBookButton} onclick={closeModals}>Close</button>
-				</div>
-				<div class="modal-main" bind:this={bookModalMain}>
-					<div class="row modal-tools">
-						<span class="pill">Wall {currentBook.wall}</span>
-						<span class="pill">Shelf {currentBook.shelf}</span>
-						<span class="pill">Volume {currentBook.volume}</span>
-						<label class="pill"
-							>Page
-							<input
-								class="page-input"
-								type="number"
-								min="1"
-								max={PAGES_PER_VOLUME}
-								value={currentBookPage}
-								oninput={(event) => {
-									currentBookPage = parseIntSafe(
-										(event.currentTarget as HTMLInputElement).value,
-										1
-									);
-									renderPage();
-								}}
-							/></label
-						>
-					</div>
-					<div class="row modal-tools" aria-label="page text search">
-						<label class="pill"
-							>Find
-							<input
-								class="search-input"
-								type="search"
-								placeholder="Text"
-								autocomplete="off"
-								bind:value={searchQuery}
-								oninput={() => {
-									activeSearchMatch = -1;
-									renderSearchHighlights(true);
-								}}
-								onkeydown={(event) => {
-									if (event.key !== 'Enter') return;
-									event.preventDefault();
-									moveSearchMatch(event.shiftKey ? -1 : 1);
-								}}
-							/></label
-						>
-						<button
-							type="button"
-							disabled={searchMatches.length === 0}
-							onclick={() => moveSearchMatch(-1)}
-						>
-							Previous match
-						</button>
-						<button
-							type="button"
-							disabled={searchMatches.length === 0}
-							onclick={() => moveSearchMatch(1)}
-						>
-							Next match
-						</button>
-						<button
-							type="button"
-							disabled={searchQuery.length === 0}
-							onclick={() => {
-								searchQuery = '';
-								activeSearchMatch = -1;
-								renderSearchHighlights();
-							}}>Clear</button
-						>
-						<span class="small search-status">{searchStatus}</span>
-					</div>
-					<pre
-						class="page-text"
-						bind:this={
-							pageTextElement
-						}>{#each pageSegments as segment, index (index)}{#if segment.hit}<mark
-									class:active={segment.active}
-									class="search-hit">{segment.text}</mark
-								>{:else}{segment.text}{/if}{/each}</pre>
-				</div>
-				<div class="modal-foot">
-					<div class="row">
-						<button type="button" onclick={previousPage}>Previous page</button>
-						<button type="button" onclick={nextPage}>Next page</button>
-						<button type="button" onclick={copyCurrentAddress}>Copy address</button>
-					</div>
-					<span class="small">Alphabet: 26 letters, comma, period, and space.</span>
-				</div>
-			</div>
-		</div>
+	{#if bookSession}
+		{#key bookSession}
+			<BookReader
+				book={bookSession.book}
+				initialPage={bookSession.page}
+				initialSearch={bookSession.search}
+				onClose={closeModals}
+				{showToast}
+			/>
+		{/key}
 	{/if}
 
 	{#if jumpOpen}
@@ -3216,7 +2054,7 @@
 	}
 
 	:global(input:focus-visible),
-	summary:focus-visible {
+	:global(.library-shell summary:focus-visible) {
 		outline: 2px solid var(--gold-2);
 		outline-offset: 3px;
 	}
@@ -3238,95 +2076,14 @@
 		touch-action: none;
 	}
 
-	.start {
-		position: fixed;
-		inset: 0;
-		z-index: 20;
-		display: grid;
-		place-items: center;
-		background:
-			radial-gradient(circle at 50% 35%, rgba(126, 89, 36, 0.22), transparent 36%),
-			linear-gradient(180deg, rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.92));
-		backdrop-filter: blur(5px);
-		padding: 16px;
-		overflow: auto;
-	}
-
-	.start-card {
-		width: min(480px, calc(100vw - 32px));
-		box-sizing: border-box;
-		border: 1px solid var(--line);
-		border-radius: 8px;
-		background: linear-gradient(180deg, rgba(33, 25, 16, 0.94), rgba(12, 10, 8, 0.94));
-		box-shadow:
-			0 30px 120px rgba(0, 0, 0, 0.55),
-			0 0 80px rgba(215, 180, 106, 0.08) inset;
-		padding: 28px;
-	}
-
-	.primary-action {
-		background: var(--gold-2);
-		color: #24170c;
-		font-weight: 700;
-	}
-
-	.primary-action:hover:not(:disabled) {
-		color: #24170c;
-		background: #ffe9b3;
-	}
-
-	h1 {
-		margin: 0 0 10px;
-		letter-spacing: 0.06em;
-		font-size: 4rem;
-		line-height: 0.92;
-		font-family: Georgia, 'Times New Roman', serif;
-		color: var(--gold-2);
-		text-shadow: 0 0 18px rgba(255, 223, 140, 0.18);
-	}
-
-	.subtitle {
-		margin: 0 0 22px;
-		max-width: 64ch;
-		color: var(--muted);
-		line-height: 1.5;
-	}
-
-	.row {
+	:global(.library-shell .row) {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 10px;
 		align-items: center;
 	}
 
-	.start-menu,
-	.start-fields,
-	.start-fields label,
-	.start-coordinates {
-		display: grid;
-		gap: 10px;
-	}
-
-	.start-coordinates {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-
-	.start-fields input {
-		width: 100%;
-		min-width: 0;
-	}
-
-	.start-menu button,
-	.start-fields button,
-	.start-back {
-		min-height: 44px;
-	}
-
-	.start-back {
-		margin-top: 12px;
-	}
-
-	.modal-main label {
+	:global(.library-shell .modal-main label) {
 		display: inline-flex;
 		align-items: center;
 		gap: 7px;
@@ -3358,7 +2115,7 @@
 		text-align: left;
 	}
 
-	.search-result-status {
+	:global(.library-shell .search-result-status) {
 		flex-basis: 100%;
 		overflow-wrap: anywhere;
 	}
@@ -3372,7 +2129,7 @@
 		pointer-events: none;
 	}
 
-	.hud-card {
+	:global(.library-shell .hud-card) {
 		pointer-events: auto;
 		border: 1px solid var(--line);
 		border-radius: 8px;
@@ -3382,19 +2139,19 @@
 		padding: 12px;
 	}
 
-	.hud-title {
+	:global(.library-shell .hud-title) {
 		color: var(--gold-2);
 		font-weight: 700;
 		letter-spacing: 0.03em;
 	}
 
-	.address {
+	:global(.library-shell .address) {
 		font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 		color: #fff4d5;
 		overflow-wrap: anywhere;
 	}
 
-	.small {
+	:global(.library-shell .small) {
 		font-size: 0.78rem;
 		color: var(--muted);
 	}
@@ -3421,7 +2178,7 @@
 		border-top: 1px solid var(--line);
 	}
 
-	summary {
+	:global(.library-shell summary) {
 		cursor: pointer;
 		color: var(--gold-2);
 	}
@@ -3483,51 +2240,8 @@
 		grid-area: right;
 	}
 
-	.room-panel {
-		position: fixed;
-		right: 14px;
-		bottom: 14px;
-		z-index: 6;
-		width: min(380px, calc(100vw - 28px));
-		box-sizing: border-box;
-		max-height: min(510px, calc(100vh - 132px));
-	}
-
-	.room-panel[open] {
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-	}
-
-	.room-panel-head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 10px;
-	}
-
-	.status-dot {
-		width: 12px;
-		height: 12px;
-		flex: 0 0 auto;
-		border-radius: 999px;
-		background: var(--danger);
-		box-shadow: 0 0 16px rgba(255, 139, 123, 0.38);
-	}
-
-	.status-dot.online {
-		background: var(--teal);
-		box-shadow: 0 0 16px rgba(98, 198, 189, 0.5);
-	}
-
-	.reader-list {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-	}
-
-	.reader-chip,
-	.pill {
+	:global(.library-shell .reader-chip),
+	:global(.library-shell .pill) {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
@@ -3537,55 +2251,6 @@
 		color: var(--muted);
 		background: rgba(255, 255, 255, 0.035);
 		font-size: 0.78rem;
-		min-width: 0;
-	}
-
-	.reader-chip.self {
-		color: #d8fff9;
-		border-color: rgba(98, 198, 189, 0.42);
-	}
-
-	.chat-log {
-		min-height: 116px;
-		max-height: 250px;
-		overflow: auto;
-		padding-right: 2px;
-	}
-
-	.empty-chat {
-		color: var(--muted);
-		font-size: 0.85rem;
-		padding: 8px 0;
-	}
-
-	.chat-message {
-		border-top: 1px solid rgba(215, 180, 106, 0.14);
-		padding: 8px 0;
-		color: #f6edd9;
-		overflow-wrap: anywhere;
-	}
-
-	.chat-message.self-message {
-		color: #d8fff9;
-	}
-
-	.chat-meta {
-		display: flex;
-		justify-content: space-between;
-		gap: 8px;
-		margin-bottom: 3px;
-		color: var(--muted);
-		font-size: 0.74rem;
-	}
-
-	.chat-form {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
-		gap: 8px;
-	}
-
-	.chat-form input {
-		width: 100%;
 		min-width: 0;
 	}
 
@@ -3673,7 +2338,7 @@
 		transform: translateX(-50%) translateY(-4px);
 	}
 
-	.modal {
+	:global(.library-shell .modal) {
 		position: fixed;
 		inset: 0;
 		z-index: 40;
@@ -3685,7 +2350,7 @@
 		padding: 16px;
 	}
 
-	.modal-card {
+	:global(.library-shell .modal-card) {
 		width: min(1040px, calc(100vw - 32px));
 		max-height: min(880px, calc(100vh - 32px));
 		overflow: hidden;
@@ -3703,8 +2368,8 @@
 		max-width: 520px;
 	}
 
-	.modal-head,
-	.modal-foot {
+	:global(.library-shell .modal-head),
+	:global(.library-shell .modal-foot) {
 		padding: 14px 16px;
 		display: flex;
 		gap: 10px;
@@ -3713,87 +2378,27 @@
 		border-bottom: 1px solid var(--line);
 	}
 
-	.modal-head > div {
+	:global(.library-shell .modal-head > div) {
 		min-width: 0;
 	}
 
-	.modal-head button {
+	:global(.library-shell .modal-head button) {
 		flex: 0 0 auto;
 	}
 
-	.modal-foot {
+	:global(.library-shell .modal-foot) {
 		border-bottom: none;
 		border-top: 1px solid var(--line);
 	}
 
-	.modal-main {
+	:global(.library-shell .modal-main) {
 		padding: 16px;
 		overflow: auto;
 		min-height: 0;
 	}
 
-	.modal-tools {
-		margin-bottom: 12px;
-	}
-
-	.page-input {
-		width: 72px;
-		padding: 6px 8px;
-		text-align: center;
-	}
-
-	.search-input {
-		width: min(280px, 42vw);
-		padding: 6px 8px;
-		text-align: left;
-	}
-
-	.search-status {
-		min-width: 72px;
-	}
-
-	.page-text {
-		margin: 0;
-		white-space: pre-wrap;
-		word-break: break-word;
-		font-family:
-			ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-		font-size: 0.9rem;
-		line-height: 1.55;
-		color: #f6edd9;
-		background:
-			linear-gradient(
-				90deg,
-				rgba(255, 255, 255, 0.035),
-				transparent 18%,
-				transparent 82%,
-				rgba(255, 255, 255, 0.03)
-			),
-			rgba(255, 245, 210, 0.045);
-		border: 1px solid rgba(255, 223, 140, 0.16);
-		border-radius: 8px;
-		padding: 16px;
-	}
-
-	.search-hit {
-		background: rgba(255, 223, 140, 0.62);
-		color: #231408;
-		border-radius: 3px;
-		padding: 0 1px;
-	}
-
-	.search-hit.active {
-		background: var(--danger);
-		color: #1d0804;
-		box-shadow: 0 0 0 1px rgba(255, 245, 210, 0.5);
-	}
-
 	@media (max-width: 820px) {
-		h1 {
-			font-size: 2.75rem;
-		}
-
-		.hud-card {
+		:global(.library-shell .hud-card) {
 			box-sizing: border-box;
 		}
 
@@ -3802,19 +2407,8 @@
 			overflow: auto;
 		}
 
-		.room-panel {
-			left: 14px;
-			right: 14px;
-			width: auto;
-			max-height: 270px;
-		}
-
-		.chat-log {
-			max-height: 118px;
-		}
-
-		.modal-head,
-		.modal-foot {
+		:global(.library-shell .modal-head),
+		:global(.library-shell .modal-foot) {
 			align-items: flex-start;
 			flex-direction: column;
 		}
