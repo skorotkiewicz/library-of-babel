@@ -21,6 +21,7 @@
 	import { clamp } from '$lib/numbers';
 	import { fnv1a, mulberry32 } from '$lib/random';
 	import { createRoomAudio } from '$lib/room-audio.svelte';
+	import { hallStairLampX } from '$lib/audio-acoustics';
 	import { HALL_HALF_LENGTH, moveInHallway, type HallSide } from '$lib/hallway';
 	import { buildHallwayScene } from '$lib/hallway-scene';
 	import { buildClosedDoorway, JAMB_REVEAL } from '$lib/closed-doorway';
@@ -178,7 +179,8 @@
 	let guests = $state<string[]>([]);
 	let activeUsers = $state<RemoteUser[]>([]);
 	let chatMessages = $state<ChatMessage[]>([]);
-	const audio = createRoomAudio(() => hallway ?? currentRoom, showToast);
+	const audio = createRoomAudio(showToast);
+	let stairLampX: number | null = null;
 
 	let roomAddressText = $derived(
 		`Q ${formatCoordinateCompact(currentRoom.q, 12)} · R ${formatCoordinateCompact(currentRoom.r, 12)}`
@@ -685,13 +687,14 @@
 
 	function makeRoom(q: bigint, r: bigint) {
 		hallway = null;
+		stairLampX = null;
 		currentRoom = { q, r };
 		clearRoom();
 		roomLights.visible = true;
 		bob = 0;
 		stepDistance = 0;
 		saveLastRoom(currentRoom);
-		audio.transitionRoomAudio(currentRoom);
+		audio.transitionRoomAudio(currentRoom, 'room');
 
 		const floor = new THREE.Mesh(new THREE.CylinderGeometry(HEX_R, HEX_R, 0.16, 6), matFloor);
 		floor.position.y = -0.08;
@@ -775,11 +778,11 @@
 		chandelierLight.shadow.needsUpdate = true;
 	}
 
-	function makeHallway(address: Room) {
+	function makeHallway(address: Room, playerX = 0) {
 		hallway = address;
 		clearRoom();
 		roomLights.visible = false;
-		audio.transitionRoomAudio(address);
+		updateHallAcoustics(address, playerX);
 		const hall = buildHallwayScene(address, {
 			wall: matWall,
 			floor: matFloor,
@@ -1315,13 +1318,14 @@
 		if (hallway) {
 			const start = toHallCoordinates(camera.position);
 			const { position, elevation, exit } = moveInHallway(hallway, start, toHallCoordinates(delta));
+			updateHallAcoustics(hallway, position.x);
 			const eyeHeight = walkBob(Math.hypot(position.x - start.x, position.z - start.z), sprinting);
 			placeInHallCoordinates(position.x, position.z, elevation + eyeHeight);
 			if (exit?.kind === 'room') {
 				travelThroughDoor(exit.end === 1 ? 0 : 3, position.x);
 			} else if (exit?.kind === 'floor') {
 				const address = { q: hallway.q, r: hallway.r + BigInt(exit.direction) };
-				makeHallway(address);
+				makeHallway(address, position.x);
 				placeInHallCoordinates(position.x, position.z, eyeHeight);
 				joinRealtimeRoom();
 				sendLocalState(true);
@@ -1352,6 +1356,22 @@
 	function toHallCoordinates(point: { x: number; z: number }) {
 		const { normal, dir } = sideInfo(0);
 		return { x: -dir.x * point.x - dir.z * point.z, z: normal.x * point.x + normal.z * point.z };
+	}
+
+	function updateHallAcoustics(address: Room, x: number) {
+		stairLampX = hallStairLampX(address, x);
+		audio.transitionRoomAudio(address, stairLampX === null ? 'hallway' : 'stairs');
+	}
+
+	function updateStairLampSound() {
+		if (stairLampX === null || !audio.enabled) return;
+		const position = toHallCoordinates(camera.position);
+		const right = toHallCoordinates({ x: Math.cos(yaw), z: -Math.sin(yaw) });
+		const dx = stairLampX - position.x;
+		const dz = -position.z;
+		const distance = Math.hypot(dx, dz);
+		const pan = (dx * right.x + dz * right.z) / Math.max(distance, 0.01);
+		audio.updateStairLamp(distance, pan);
 	}
 
 	function placeInHallCoordinates(x: number, z: number, eyeHeight: number) {
@@ -1479,7 +1499,7 @@
 
 	function enterLibrary() {
 		startOpen = false;
-		audio.startFootsteps();
+		audio.startLibraryAudio();
 		savePlayerName(playerName);
 		jumpToRoom(parseRoomCoordinate(startQ), parseRoomCoordinate(startR));
 		connectRealtime();
@@ -1526,7 +1546,7 @@
 			librarySearchQuery = normalized.text;
 			if (startOpen) {
 				startOpen = false;
-				audio.startFootsteps();
+				audio.startLibraryAudio();
 				savePlayerName(playerName);
 				connectRealtime();
 			}
@@ -1826,6 +1846,7 @@
 			updateHover();
 			sendLocalState();
 		}
+		updateStairLampSound();
 		updateRemoteAvatars();
 		if (remoteAvatars.size > 0) chandelierLight.shadow.needsUpdate = true;
 		renderer.render(scene, camera);

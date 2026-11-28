@@ -1,34 +1,57 @@
 import type { Room } from './books';
+import { audioProfileFor, type AcousticSpace } from './audio-acoustics';
 import { fnv1a, mulberry32 } from './random';
+import type { createPianoPlayer } from './room-piano';
 
-const ROOM_AUDIO_MASTER_LEVEL = 0.24;
-const ROOM_AUDIO_FADE_SECONDS = 1.4;
-const ROOM_AUDIO_SCALES = [
-	[0, 2, 3, 5, 7, 10],
-	[0, 2, 4, 7, 9],
-	[0, 3, 5, 6, 7, 10],
-	[0, 2, 5, 7, 9],
-	[0, 2, 4, 6, 8, 10]
-];
+const ROOM_AUDIO_MASTER_LEVEL = 0.48;
+const ROOM_AUDIO_FADE_SECONDS = 0.85;
+const AMBIENT_MUTE_KEY = 'babel:ambientMuted';
+const WOOD_SOUNDS = {
+	step: {
+		duration: 0.12,
+		attack: 0.004,
+		partials: [
+			[82, 0.58, 0.034],
+			[179, 0.24, 0.025],
+			[430, 0.12, 0.012],
+			[1060, 0.06, 0.006]
+		]
+	},
+	knock: {
+		duration: 0.26,
+		attack: 0.003,
+		partials: [
+			[127, 0.54, 0.048],
+			[263, 0.31, 0.037],
+			[551, 0.12, 0.022]
+		]
+	},
+	creak: {
+		duration: 0.62,
+		attack: 0.08,
+		partials: [
+			[162, 0.42, 0.22],
+			[334, 0.31, 0.16],
+			[513, 0.17, 0.135],
+			[831, 0.09, 0.1]
+		]
+	}
+} as const;
+type WoodSound = keyof typeof WOOD_SOUNDS;
+type PianoPlayer = ReturnType<typeof createPianoPlayer>;
 
 type RoomAudioLayer = {
 	input: GainNode;
 	output: GainNode;
-	timers: number[];
+	timers: Set<number>;
 	nodes: Set<AudioNode>;
 	sources: Set<AudioScheduledSourceNode>;
+	lamp?: { gain: GainNode; panner: StereoPannerNode };
+	piano?: ReturnType<PianoPlayer['play']>;
 	stopped: boolean;
 };
 
-type RoomAudioPalette = {
-	scale: number[];
-	rootMidi: number;
-	noteSeconds: number;
-	motif: number[];
-	panPhase: number;
-};
-
-export function createRoomAudio(getRoom: () => Room, showToast: (message: string) => void) {
+export function createRoomAudio(showToast: (message: string) => void) {
 	let audioEnabled = $state(false);
 	let footstepsEnabled = $state(true);
 	let audioStatus = $state<'off' | 'starting' | 'on' | 'unavailable'>('off');
@@ -37,11 +60,16 @@ export function createRoomAudio(getRoom: () => Room, showToast: (message: string
 	let audioMaster: GainNode | null = null;
 	let footstepBuffer: AudioBuffer | null = null;
 	let roomAudioLayer: RoomAudioLayer | null = null;
+	let pianoPlayer: PianoPlayer | null = null;
+	let room: Room = { q: 0n, r: 0n };
+	let space: AcousticSpace = 'room';
+	let profile = audioProfileFor(room, space);
 
 	function toggleRoomAudio() {
 		if (audioStatus === 'starting' || audioStatus === 'unavailable') return;
 
 		if (audioEnabled) {
+			saveAmbientMute(true);
 			audioEnabled = false;
 			audioStatus = 'off';
 			fadeAudioMaster(0, 0.45);
@@ -53,33 +81,62 @@ export function createRoomAudio(getRoom: () => Room, showToast: (message: string
 			return;
 		}
 
-		audioEnabled = true;
-		audioStatus = 'starting';
-		void startRoomAudio();
+		saveAmbientMute(false);
+		void startRoomAudio(true);
 	}
 
-	async function startRoomAudio() {
-		const context = ensureAudioContext();
+	function saveAmbientMute(muted: boolean) {
+		try {
+			localStorage.setItem(AMBIENT_MUTE_KEY, muted ? '1' : '0');
+		} catch {
+			// The toggle still works for this visit when storage is unavailable.
+		}
+	}
+
+	function startLibraryAudio() {
+		try {
+			if (localStorage.getItem(AMBIENT_MUTE_KEY) === '1') {
+				startFootsteps();
+				return;
+			}
+		} catch {
+			// Fall back to the default when storage is unavailable.
+		}
+		void startRoomAudio(false);
+	}
+
+	async function startRoomAudio(notify: boolean) {
+		if (audioStatus !== 'off') return;
+		audioEnabled = true;
+		audioStatus = 'starting';
+		let context: AudioContext | null;
+		try {
+			context = ensureAudioContext();
+		} catch {
+			context = null;
+		}
 		if (!context || !audioMaster) {
 			audioEnabled = false;
 			audioStatus = 'unavailable';
-			showToast('Audio is not available here.');
+			if (notify) showToast('Audio is not available here.');
 			return;
 		}
 
 		try {
 			await context.resume();
 		} catch {
+			if (audioContext !== context) return;
 			audioEnabled = false;
 			audioStatus = 'off';
-			showToast('Audio could not start.');
+			if (notify) showToast('Audio could not start.');
 			return;
 		}
 
+		if (audioContext !== context) return;
 		audioStatus = 'on';
 		fadeAudioMaster(ROOM_AUDIO_MASTER_LEVEL, 0.65);
-		transitionRoomAudio(getRoom());
-		showToast('Room audio on.');
+		refreshRoomAudio();
+		if (notify) showToast('Room audio on.');
 	}
 
 	function startFootsteps() {
@@ -101,16 +158,23 @@ export function createRoomAudio(getRoom: () => Room, showToast: (message: string
 		const context = audioContext;
 		if (!footstepsEnabled || !context || context.state !== 'running') return;
 		const now = context.currentTime;
-		const duration = 0.12;
+		const level = (sprinting ? 0.36 : 0.29) * 0.68;
+		playStepSound(context, now, level, profile.stepFrequency);
+		for (const { delay, level: reflection } of profile.stepEchoes) {
+			playStepSound(context, now + delay, level * reflection, profile.stepFrequency * 0.75);
+		}
+	}
+
+	function playStepSound(context: AudioContext, time: number, level: number, frequency: number) {
 		const step = context.createBufferSource();
-		footstepBuffer ??= createNoiseBuffer(context, duration, Math.random);
+		footstepBuffer ??= createWoodSoundBuffer(context, 'step', 1);
 		step.buffer = footstepBuffer;
 		const filter = context.createBiquadFilter();
 		filter.type = 'lowpass';
-		filter.frequency.value = 325;
+		filter.frequency.value = frequency;
 		const gain = context.createGain();
-		gain.gain.setValueAtTime((sprinting ? 0.36 : 0.29) * 0.68, now);
-		gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+		gain.gain.setValueAtTime(level, time);
+		gain.gain.exponentialRampToValueAtTime(0.001, time + footstepBuffer.duration);
 		step.connect(filter);
 		filter.connect(gain);
 		gain.connect(context.destination);
@@ -119,8 +183,7 @@ export function createRoomAudio(getRoom: () => Room, showToast: (message: string
 			filter.disconnect();
 			gain.disconnect();
 		};
-		step.start(now);
-		step.stop(now + duration);
+		step.start(time);
 	}
 
 	function ensureAudioContext() {
@@ -145,44 +208,52 @@ export function createRoomAudio(getRoom: () => Room, showToast: (message: string
 		audioMaster.gain.setTargetAtTime(level, now, Math.max(0.03, seconds / 3));
 	}
 
-	function transitionRoomAudio(room: Room) {
+	function transitionRoomAudio(address: Room, nextSpace: AcousticSpace) {
+		if (room.q === address.q && room.r === address.r && space === nextSpace) return;
+		const sameStairwell = room.q === address.q && space === 'stairs' && nextSpace === 'stairs';
+		room = address;
+		space = nextSpace;
+		profile = audioProfileFor(room, space);
+		if (!sameStairwell) refreshRoomAudio();
+	}
+
+	function refreshRoomAudio() {
 		if (!audioEnabled || audioStatus !== 'on') return;
-		const context = ensureAudioContext();
+		const context = audioContext;
 		if (!context || !audioMaster) return;
 
 		const previous = roomAudioLayer;
-		const next = createRoomAudioLayer(room);
+		const next = createRoomAudioLayer();
 
-		const now = context.currentTime;
-		next.output.gain.setValueAtTime(0, now);
-		next.output.gain.linearRampToValueAtTime(1, now + ROOM_AUDIO_FADE_SECONDS);
+		next.output.gain.setTargetAtTime(1, context.currentTime, ROOM_AUDIO_FADE_SECONDS / 3);
 		if (previous) stopRoomAudioLayer(previous, ROOM_AUDIO_FADE_SECONDS);
 	}
 
-	function createRoomAudioLayer(room: Room): RoomAudioLayer {
+	function createRoomAudioLayer(): RoomAudioLayer {
 		if (!audioContext || !audioMaster) throw new Error('Audio context is not ready.');
 
-		const address = `${room.q},${room.r}`;
+		const address = `${space}|${room.q},${room.r}`;
 		const random = mulberry32(fnv1a(`${address}|audio`));
-		const textureRandom = mulberry32(fnv1a(`${address}|audio-texture`));
 		const impulseRandom = mulberry32(fnv1a(`${address}|audio-impulse`));
 		const layer: RoomAudioLayer = {
 			input: audioContext.createGain(),
 			output: audioContext.createGain(),
-			timers: [],
+			timers: new Set(),
 			nodes: new Set(),
 			sources: new Set(),
 			stopped: false
 		};
 		rememberAudioNode(layer, layer.input);
 		rememberAudioNode(layer, layer.output);
+		layer.output.gain.value = 0;
 
 		const dry = rememberAudioNode(layer, audioContext.createGain());
 		const wet = rememberAudioNode(layer, audioContext.createGain());
 		const reverb = rememberAudioNode(layer, audioContext.createConvolver());
-		dry.gain.value = 0.82;
-		wet.gain.value = 0.28 + random() * 0.16;
-		reverb.buffer = createRoomImpulse(audioContext, impulseRandom, 2.5 + random() * 1.6, 2.2);
+		dry.gain.value = 0.9;
+		wet.gain.value = profile.reverbLevel;
+		reverb.normalize = false;
+		reverb.buffer = createRoomImpulse(audioContext, impulseRandom, profile.reverbSeconds);
 
 		layer.input.connect(dry);
 		dry.connect(layer.output);
@@ -191,206 +262,82 @@ export function createRoomAudio(getRoom: () => Room, showToast: (message: string
 		wet.connect(layer.output);
 		layer.output.connect(audioMaster);
 
-		const palette = createRoomAudioPalette(random);
-		startRoomDrone(layer, palette, random);
-		startRoomAir(layer, textureRandom);
 		roomAudioLayer = layer;
-		scheduleRoomMelody(layer, palette, random);
-		schedulePaperTexture(layer, textureRandom);
+		if (space === 'room') void startPiano(layer, room, audioContext);
+		if (profile.ambientEffect === 'creaks') scheduleWoodSound(layer, random, 'creak', true);
+		if (profile.ambientEffect === 'knocks') scheduleWoodSound(layer, random, 'knock', true);
+		if (profile.ambientEffect === 'lamp') startStairLamp(layer);
 		return layer;
 	}
 
-	function createRoomAudioPalette(random: () => number): RoomAudioPalette {
-		const scale =
-			ROOM_AUDIO_SCALES[Math.floor(random() * ROOM_AUDIO_SCALES.length)] ?? ROOM_AUDIO_SCALES[0];
-		const motifLength = 5 + Math.floor(random() * 5);
-		const motif: number[] = [];
-		for (let index = 0; index < motifLength; index++) {
-			motif.push(Math.floor(random() * scale.length));
+	async function startPiano(layer: RoomAudioLayer, address: Room, context: AudioContext) {
+		try {
+			const { createPianoPlayer } = await import('./room-piano');
+			if (layer.stopped || roomAudioLayer !== layer || audioContext !== context) return;
+			pianoPlayer ??= createPianoPlayer(context);
+			layer.piano = pianoPlayer.play(layer.input, address);
+		} catch (error) {
+			console.warn('Could not play the room theme.', error);
 		}
-
-		return {
-			scale,
-			rootMidi: 38 + Math.floor(random() * 17),
-			noteSeconds: 3.6 + random() * 2.9,
-			motif,
-			panPhase: random() * Math.PI * 2
-		};
 	}
 
-	function startRoomDrone(layer: RoomAudioLayer, palette: RoomAudioPalette, random: () => number) {
+	function startStairLamp(layer: RoomAudioLayer) {
 		if (!audioContext) return;
-
-		const filter = rememberAudioNode(layer, audioContext.createBiquadFilter());
-		const panner = rememberAudioNode(layer, audioContext.createStereoPanner());
-		filter.type = 'lowpass';
-		filter.frequency.value = 620 + random() * 520;
-		filter.Q.value = 0.58;
-		panner.pan.value = -0.18 + random() * 0.36;
-		filter.connect(panner);
-		panner.connect(layer.input);
-
-		const baseFrequency = midiToFrequency(palette.rootMidi - 12);
-		const partials: { ratio: number; gain: number; type: OscillatorType }[] = [
-			{ ratio: 0.5, gain: 0.028, type: 'sine' },
-			{ ratio: 0.75, gain: 0.014, type: 'triangle' },
-			{ ratio: 1, gain: 0.009, type: 'sine' }
-		];
-
-		for (const partial of partials) {
-			const oscillator = audioContext.createOscillator();
-			const gain = audioContext.createGain();
-			oscillator.type = partial.type;
-			oscillator.frequency.value = baseFrequency * partial.ratio;
-			oscillator.detune.value = (random() - 0.5) * 8;
-			gain.gain.value = partial.gain;
-			oscillator.connect(gain);
-			gain.connect(filter);
-			trackAudioSource(layer, oscillator, [gain]);
-			oscillator.start();
-		}
-
-		const lfo = audioContext.createOscillator();
-		const lfoGain = audioContext.createGain();
-		lfo.type = 'sine';
-		lfo.frequency.value = 0.012 + random() * 0.025;
-		lfoGain.gain.value = 0.16 + random() * 0.18;
-		lfo.connect(lfoGain);
-		lfoGain.connect(panner.pan);
-		trackAudioSource(layer, lfo, [lfoGain]);
-		lfo.start();
-	}
-
-	function startRoomAir(layer: RoomAudioLayer, random: () => number) {
-		if (!audioContext) return;
-
-		const source = audioContext.createBufferSource();
-		const filter = audioContext.createBiquadFilter();
+		const hum = audioContext.createOscillator();
 		const gain = audioContext.createGain();
 		const panner = audioContext.createStereoPanner();
-		source.buffer = createNoiseBuffer(audioContext, 3, random);
-		source.loop = true;
-		filter.type = 'bandpass';
-		filter.frequency.value = 700 + random() * 1400;
-		filter.Q.value = 0.45 + random() * 0.75;
-		gain.gain.value = 0.0045 + random() * 0.0045;
-		panner.pan.value = -0.28 + random() * 0.56;
-		source.connect(filter);
-		filter.connect(gain);
+		hum.type = 'triangle';
+		hum.frequency.value = 120;
+		gain.gain.value = 0;
+		hum.connect(gain);
 		gain.connect(panner);
 		panner.connect(layer.input);
-		trackAudioSource(layer, source, [filter, gain, panner]);
-		source.start();
+		trackAudioSource(layer, hum, [gain, panner]);
+		layer.lamp = { gain, panner };
+		hum.start();
 	}
 
-	function scheduleRoomMelody(
+	function updateStairLamp(distance: number, pan: number) {
+		const lamp = roomAudioLayer?.lamp;
+		if (!audioContext || !lamp) return;
+		const now = audioContext.currentTime;
+		lamp.gain.gain.setTargetAtTime(0.11 / (1 + distance * distance * 0.55), now, 0.08);
+		lamp.panner.pan.setTargetAtTime(pan * 0.8, now, 0.08);
+	}
+
+	function scheduleWoodSound(
 		layer: RoomAudioLayer,
-		palette: RoomAudioPalette,
 		random: () => number,
-		step = 0
+		sound: 'creak' | 'knock',
+		first = false
 	) {
-		if (layer.stopped || roomAudioLayer !== layer || !audioEnabled) return;
-		const wait =
-			(step === 0 ? 0.35 + random() * 0.75 : palette.noteSeconds * (0.75 + random() * 0.5)) * 1000;
-		const timer = window.setTimeout(() => {
-			playRoomNote(layer, palette, random, step);
-			scheduleRoomMelody(layer, palette, random, step + 1);
-		}, wait);
-		layer.timers.push(timer);
-	}
-
-	function playRoomNote(
-		layer: RoomAudioLayer,
-		palette: RoomAudioPalette,
-		random: () => number,
-		step: number
-	) {
-		const degree = palette.motif[step % palette.motif.length] ?? 0;
-		const octave = random() > 0.72 ? 12 : 0;
-		const midi = palette.rootMidi + palette.scale[degree] + octave;
-		const pan = Math.sin(palette.panPhase + step * 1.37) * (0.38 + random() * 0.22);
-		const duration = 2.2 + random() * 2.6;
-		playSoftTone(layer, midiToFrequency(midi), duration, pan, 0.017 + random() * 0.013);
-
-		if (step % 4 === 0) {
-			playSoftTone(
-				layer,
-				midiToFrequency(palette.rootMidi - 12),
-				duration + 1.4,
-				-pan * 0.45,
-				0.008
-			);
-		}
-	}
-
-	function playSoftTone(
-		layer: RoomAudioLayer,
-		frequency: number,
-		duration: number,
-		pan: number,
-		peak: number
-	) {
-		if (!audioContext || layer.stopped) return;
-
-		const start = audioContext.currentTime + 0.03;
-		const oscillator = audioContext.createOscillator();
-		const filter = audioContext.createBiquadFilter();
-		const gain = audioContext.createGain();
-		const panner = audioContext.createStereoPanner();
-		oscillator.type = 'sine';
-		oscillator.frequency.setValueAtTime(frequency, start);
-		filter.type = 'lowpass';
-		filter.frequency.setValueAtTime(1500 + frequency * 0.9, start);
-		filter.Q.value = 0.52;
-		gain.gain.setValueAtTime(0.0001, start);
-		gain.gain.linearRampToValueAtTime(peak, start + 0.12);
-		gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-		panner.pan.setValueAtTime(pan, start);
-		oscillator.connect(filter);
-		filter.connect(gain);
-		gain.connect(panner);
-		panner.connect(layer.input);
-		trackAudioSource(layer, oscillator, [filter, gain, panner]);
-		oscillator.start(start);
-		oscillator.stop(start + duration + 0.08);
-	}
-
-	function schedulePaperTexture(layer: RoomAudioLayer, random: () => number) {
 		if (layer.stopped || roomAudioLayer !== layer || !audioEnabled) return;
 		const timer = window.setTimeout(
 			() => {
-				playPaperTick(layer, random);
-				schedulePaperTexture(layer, random);
+				layer.timers.delete(timer);
+				playWoodSound(layer, random, sound);
+				scheduleWoodSound(layer, random, sound);
 			},
-			1800 + random() * 5200
+			first ? 1300 + random() * 1500 : 15000 + random() * 25000
 		);
-		layer.timers.push(timer);
+		layer.timers.add(timer);
 	}
 
-	function playPaperTick(layer: RoomAudioLayer, random: () => number) {
+	function playWoodSound(layer: RoomAudioLayer, random: () => number, sound: 'creak' | 'knock') {
 		if (!audioContext || layer.stopped) return;
 
 		const start = audioContext.currentTime + 0.02;
-		const duration = 0.055 + random() * 0.11;
 		const source = audioContext.createBufferSource();
-		const filter = audioContext.createBiquadFilter();
 		const gain = audioContext.createGain();
 		const panner = audioContext.createStereoPanner();
-		source.buffer = createNoiseBuffer(audioContext, duration, random);
-		filter.type = 'highpass';
-		filter.frequency.setValueAtTime(900 + random() * 1700, start);
-		filter.Q.value = 0.34;
-		gain.gain.setValueAtTime(0.0001, start);
-		gain.gain.linearRampToValueAtTime(0.009 + random() * 0.013, start + 0.008);
-		gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+		source.buffer = createWoodSoundBuffer(audioContext, sound, 0.85 + random() * 0.3);
+		gain.gain.value = 0.075 + random() * 0.035;
 		panner.pan.setValueAtTime(-0.8 + random() * 1.6, start);
-		source.connect(filter);
-		filter.connect(gain);
+		source.connect(gain);
 		gain.connect(panner);
 		panner.connect(layer.input);
-		trackAudioSource(layer, source, [filter, gain, panner]);
+		trackAudioSource(layer, source, [gain, panner]);
 		source.start(start);
-		source.stop(start + duration + 0.03);
 	}
 
 	function rememberAudioNode<T extends AudioNode>(layer: RoomAudioLayer, node: T) {
@@ -418,8 +365,9 @@ export function createRoomAudio(getRoom: () => Room, showToast: (message: string
 	function stopRoomAudioLayer(layer: RoomAudioLayer, fadeSeconds: number) {
 		if (layer.stopped) return;
 		layer.stopped = true;
+		layer.piano?.stop();
 		for (const timer of layer.timers) window.clearTimeout(timer);
-		layer.timers = [];
+		layer.timers.clear();
 
 		if (!audioContext) {
 			disconnectRoomAudioLayer(layer);
@@ -456,13 +404,16 @@ export function createRoomAudio(getRoom: () => Room, showToast: (message: string
 			disconnectRoomAudioLayer(layer);
 		}
 
-		if (audioContext && audioContext.state !== 'closed') void audioContext.close();
+		if (pianoPlayer) pianoPlayer.dispose();
+		else if (audioContext && audioContext.state !== 'closed') void audioContext.close();
+		pianoPlayer = null;
 		audioContext = null;
 		audioMaster = null;
 		footstepBuffer = null;
 	}
 
 	function disconnectRoomAudioLayer(layer: RoomAudioLayer) {
+		layer.piano?.dispose();
 		for (const source of layer.sources) disconnectAudioNode(source);
 		for (const node of layer.nodes) disconnectAudioNode(node);
 		layer.sources.clear();
@@ -477,36 +428,40 @@ export function createRoomAudio(getRoom: () => Room, showToast: (message: string
 		}
 	}
 
-	function createRoomImpulse(
-		context: AudioContext,
-		random: () => number,
-		seconds: number,
-		decay: number
-	) {
+	function createRoomImpulse(context: AudioContext, random: () => number, seconds: number) {
 		const length = Math.max(1, Math.floor(context.sampleRate * seconds));
 		const impulse = context.createBuffer(2, length, context.sampleRate);
+		const reflections = Math.ceil(seconds * 32);
 		for (let channel = 0; channel < impulse.numberOfChannels; channel++) {
 			const data = impulse.getChannelData(channel);
-			for (let index = 0; index < length; index++) {
-				const envelope = (1 - index / length) ** decay;
-				data[index] = (random() * 2 - 1) * envelope;
+			for (let tap = 0; tap < reflections; tap++) {
+				const progress = (tap + 0.35 + random() * 0.5) / reflections;
+				const polarity = random() < 0.5 ? -1 : 1;
+				data[Math.floor(progress * length)] = polarity * 0.26 * (1 - progress) ** 2.2;
 			}
 		}
 		return impulse;
 	}
 
-	function createNoiseBuffer(context: AudioContext, seconds: number, random: () => number) {
-		const length = Math.max(1, Math.floor(context.sampleRate * seconds));
+	function createWoodSoundBuffer(context: AudioContext, sound: WoodSound, pitch: number) {
+		const { duration, attack, partials } = WOOD_SOUNDS[sound];
+		const length = Math.ceil(context.sampleRate * duration);
 		const buffer = context.createBuffer(1, length, context.sampleRate);
 		const data = buffer.getChannelData(0);
+		const creaks = sound === 'creak';
 		for (let index = 0; index < length; index++) {
-			data[index] = random() * 2 - 1;
+			const time = index / context.sampleRate;
+			const phaseTime = creaks ? time * (1 - time * 0.24) : time;
+			const vibration = creaks ? 0.66 + 0.34 * Math.sin(2 * Math.PI * (17 + 27 * time) * time) : 1;
+			let resonances = 0;
+			for (const [frequency, level, decay] of partials) {
+				const phase = 2 * Math.PI * frequency * pitch * phaseTime;
+				resonances += Math.sin(phase) * level * Math.exp(-time / decay);
+			}
+			const envelope = Math.min(1, time / attack, (duration - time) / 0.025);
+			data[index] = resonances * vibration * envelope;
 		}
 		return buffer;
-	}
-
-	function midiToFrequency(note: number) {
-		return 440 * 2 ** ((note - 69) / 12);
 	}
 
 	return {
@@ -523,7 +478,9 @@ export function createRoomAudio(getRoom: () => Room, showToast: (message: string
 			return audioContext?.state === 'running';
 		},
 		toggleRoomAudio,
+		startLibraryAudio,
 		transitionRoomAudio,
+		updateStairLamp,
 		startFootsteps,
 		toggleFootsteps,
 		playFootstep,

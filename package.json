@@ -17,6 +17,7 @@
 		"@vercel/functions": "^3.10.0",
 		"random-words": "2.0.1",
 		"three": "^0.160.0",
+		"tone": "^15.1.22",
 		"ws": "^8"
 	},
 	"devDependencies": {
